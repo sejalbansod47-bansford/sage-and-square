@@ -1,0 +1,265 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { createRoot } from 'react-dom/client'
+import { newProject, type Project } from './art'
+import { Editor } from './Editor'
+import { importPiskel } from './formats'
+import { listArt, openArt, pushArt, repoKey, validateSettings, type GalleryItem, type GitHubSettings } from './github'
+import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
+import './styles.css'
+
+const emptySettings = { owner: '', repo: '', token: '' }
+type Workspace = { current: Project; pushed?: Project }
+
+function App() {
+  const [gallery, setGallery] = useState<GalleryItem[]>([])
+  const [galleryState, setGalleryState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [galleryError, setGalleryError] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  const [workspace, setWorkspace] = useState<Workspace>()
+  const openWorkspace = useRef<Workspace>(undefined)
+  const [booting, setBooting] = useState(true)
+  const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean }>()
+  const [settings, setSettings] = useState<GitHubSettings>(() => readLocal('github', emptySettings))
+  const [pushing, setPushing] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const createDialog = useRef<HTMLDialogElement>(null)
+  const authDialog = useRef<HTMLDialogElement>(null)
+  const aboutDialog = useRef<HTMLDialogElement>(null)
+  const discardDialog = useRef<HTMLDialogElement>(null)
+  const project = workspace?.current
+  const dirty = Boolean(workspace && project !== workspace.pushed)
+  const linked = Boolean(settings.token)
+  const ready = linked && !booting && !opening
+  const report = useCallback((text: string) => setStatus({ text, error: true }), [])
+
+  function showWorkspace(next?: Workspace) {
+    openWorkspace.current = next
+    setWorkspace(next)
+  }
+
+  useEffect(() => {
+    const savedLink = readLocal('github', emptySettings)
+    readDraft().then(draft => {
+      if (!draft || !savedLink.token || draft.repository !== repoKey(savedLink)) return
+      showWorkspace({ current: draft.project })
+      setStatus({ text: 'Your unpushed draft was restored.' })
+    })
+      .catch(() => report('Could not open the local draft storage. GitHub projects are unaffected.'))
+      .finally(() => setBooting(false))
+  }, [report])
+
+  useEffect(() => {
+    if (!settings.token) return
+    const controller = new AbortController()
+    setGalleryState('loading')
+    listArt(settings, controller.signal).then(items => {
+      if (controller.signal.aborted) return
+      setGallery(items)
+      setGalleryState('ready')
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      setGalleryState('error')
+      setGalleryError(error instanceof Error ? error.message : 'Could not open the GitHub gallery.')
+    })
+    return () => controller.abort()
+  }, [settings, refresh])
+
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  const updateDraft = useCallback((next: Workspace) => {
+    showWorkspace(next)
+    const writing = next.current === next.pushed
+      ? clearDraft()
+      : writeDraft({ repository: repoKey(settings), project: next.current })
+    return writing.catch(() => report('Could not update the draft on this iPad. Push to GitHub or export before leaving.'))
+  }, [settings, report])
+
+  const edit = useCallback((item: Project) => {
+    const current = openWorkspace.current
+    if (current && current.current !== item) void updateDraft({ ...current, current: item })
+  }, [updateDraft])
+
+  function toGallery() {
+    if (pushing || opening) return
+    const open = openWorkspace.current
+    if (!open) return
+    if (open.current !== open.pushed) discardDialog.current!.showModal()
+    else showWorkspace()
+  }
+
+  async function discard() {
+    try {
+      await clearDraft()
+      showWorkspace()
+      setStatus(undefined)
+    } catch { report('Could not discard this draft. Your drawing is still open.') }
+    discardDialog.current!.close()
+  }
+
+  async function open(item: GalleryItem) {
+    setOpening(true)
+    setStatus({ text: 'Opening project from GitHub…' })
+    try {
+      const current = await openArt(settings, item)
+      showWorkspace({ current, pushed: current })
+      setStatus(undefined)
+    } catch (error) { report(error instanceof Error ? error.message : 'Could not open this project.') }
+    finally { setOpening(false) }
+  }
+
+  function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    const item = newProject(String(values.get('name')).trim() || 'Untitled', Number(values.get('width')), Number(values.get('height')))
+    setStatus(undefined)
+    void updateDraft({ current: item })
+    createDialog.current!.close()
+    event.currentTarget.reset()
+  }
+
+  function link(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    const next = Object.fromEntries(['owner', 'repo', 'token'].map(key => [key, String(values.get(key)).trim()])) as GitHubSettings
+    try { validateSettings(next) }
+    catch (error) { report((error as Error).message); authDialog.current!.close(); return }
+    void changeLink(next)
+  }
+
+  async function changeLink(next: GitHubSettings) {
+    const switching = !next.token || repoKey(next) !== repoKey(settings)
+    if (switching && dirty && !window.confirm('This drawing has not been pushed. Changing repositories will discard the draft on this iPad. Continue?')) return
+    setSavingSettings(true)
+    try {
+      if (switching && openWorkspace.current) {
+        if (dirty) await clearDraft()
+        showWorkspace()
+      }
+      writeLocal('github', next)
+      setGallery([])
+      setSettings(next)
+      setStatus({ text: next.token ? 'GitHub repository linked on this device.' : 'GitHub link removed from this device.' })
+    } catch { report('Could not change GitHub settings on this device.') }
+    finally { setSavingSettings(false); authDialog.current!.close() }
+  }
+
+  async function push() {
+    const sending = openWorkspace.current
+    if (!sending || sending.current === sending.pushed) return
+    setPushing(true)
+    setStatus({ text: 'Pushing this drawing to GitHub…' })
+    try {
+      const result = await pushArt(settings, sending.current)
+      const current = openWorkspace.current!.current
+      setStatus({ text: current !== sending.current ? 'Drawing pushed. Newer edits are still in your draft.' : result.changed ? 'Drawing saved to GitHub.' : 'Drawing is already up to date.', url: result.url })
+      await updateDraft({ current, pushed: sending.current })
+      setRefresh(count => count + 1)
+    } catch (error) { report(error instanceof Error ? error.message : 'GitHub push failed.') }
+    finally { setPushing(false) }
+  }
+
+  return <div className="app">
+    <header className="topbar">
+      <button className="brand" onClick={toGallery} aria-label="Sage & Square project gallery">
+        <img src={import.meta.env.BASE_URL + 'icon.svg'} alt="" /><span>Sage &amp; Square</span>
+      </button>
+      <nav className="row" aria-label="Studio">
+        {project && <button onClick={toGallery} disabled={pushing}>Projects</button>}
+        <button onClick={() => authDialog.current!.showModal()} disabled={booting || opening || pushing}>{linked ? 'GitHub settings' : 'Link GitHub'}</button>
+        {linked && project && <button className="primary" onClick={push} disabled={pushing || !dirty}>{pushing ? 'Pushing…' : 'Push'}</button>}
+        <button aria-label="Help and installation" onClick={() => aboutDialog.current!.showModal()}>?</button>
+      </nav>
+    </header>
+    {status && <div className={'status' + (status.error ? ' error' : '')} role={status.error ? 'alert' : 'status'}>
+      <span>{status.text} {status.url && <a href={status.url} target="_blank" rel="noreferrer">View on GitHub ↗</a>}</span>
+      <button aria-label="Dismiss notification" onClick={() => setStatus(undefined)}>×</button>
+    </div>}
+    {dirty && <div className="draft-notice">Unpushed changes · Only this draft is kept on this device. Push to save it to GitHub.</div>}
+    {project ? <Editor key={project.id} initial={project} onChange={edit} error={report} /> : <main className="gallery">
+      <section className="intro">
+        <small>YOUR OFFLINE PIXEL STUDIO</small>
+        <h1>Little squares.<br />Big ideas.</h1>
+        <p>Draw and animate on your iPad. Push to GitHub to save each drawing to your gallery.</p>
+        <div className="row">
+          {!linked ? <button className="primary" disabled={booting} onClick={() => authDialog.current!.showModal()}>Link your art repository</button> : <>
+          <button className="primary" disabled={!ready} onClick={() => createDialog.current!.showModal()}>+ New project</button>
+          <label className={'file-button' + (!ready ? ' disabled' : '')}>Import Piskel<input type="file" accept=".piskel,.json" disabled={!ready} onChange={async event => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (!file) return
+            setOpening(true)
+            setStatus(undefined)
+            try { await updateDraft({ current: await importPiskel(await file.text()) }) }
+            catch (error) { report(error instanceof Error ? error.message : 'Could not import the Piskel file.') }
+            finally { setOpening(false) }
+          }} /></label>
+          </>}
+        </div>
+      </section>
+      <section aria-label="Saved projects">
+        <div className="section-title"><h2>Your GitHub projects</h2>
+          {linked && <button onClick={() => setRefresh(count => count + 1)} disabled={galleryState === 'loading' || opening}>Refresh</button>}
+        </div>
+        <div className="project-grid">{gallery.map(item => <article key={item.id} className="project-card panel">
+          <button className="project-open" disabled={!ready || galleryState === 'loading'} onClick={() => open(item)}>
+            <div className="project-thumbnail checker"><img src={item.thumbnail} alt="" /></div>
+            <strong>{item.name}</strong>{item.width && item.height && <small>{item.width} × {item.height} px</small>}
+          </button>
+        </article>)}</div>
+        {!linked ? <p className="empty">Link a GitHub art repository to start drawing and see your saved projects.</p>
+          : galleryState === 'loading' ? <p className="empty">Loading your GitHub gallery…</p>
+          : galleryState === 'error' ? <p className="empty" role="alert">The gallery is unavailable. Connect to GitHub and try Refresh. {galleryError}</p>
+          : !gallery.length && <p className="empty">No saved projects yet. Create or import a drawing, then Push to add it here.</p>}
+      </section>
+    </main>}
+
+    <dialog ref={createDialog} aria-labelledby="new-heading">
+      <form onSubmit={create}>
+        <h2 id="new-heading">New project</h2>
+        <label>Name<input name="name" placeholder="Untitled" maxLength={120} autoFocus /></label>
+        <div className="row dimensions">
+          <label>Width <input name="width" type="number" min="8" max="256" defaultValue="32" required /></label>
+          <label>Height <input name="height" type="number" min="8" max="256" defaultValue="32" required /></label>
+        </div>
+        <div className="row"><button className="primary" type="submit">Create canvas</button><button type="button" onClick={() => createDialog.current!.close()}>Cancel</button></div>
+      </form>
+    </dialog>
+    <dialog ref={authDialog} aria-labelledby="github-heading">
+      <form key={settings.owner + '/' + settings.repo + '/' + linked} onSubmit={link} autoComplete="off">
+        <h2 id="github-heading">Link your GitHub art repository</h2>
+        <p>Create a separate GitHub repository, then create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for just that repository with Contents: Read and write. Use a private repository if you don't want your art to be public.</p>
+        <label>GitHub owner<input name="owner" defaultValue={settings.owner} required /></label>
+        <label>Art repository<input name="repo" defaultValue={settings.repo} required /></label>
+        <label>Fine-grained token<input name="token" type="password" defaultValue={settings.token} required /></label>
+        <p>GitHub stores your saved drawings. This browser keeps your link settings and just one unpushed draft so you can resume after a reload.</p>
+        <div className="row">
+          <button type="submit" className="primary" disabled={savingSettings}>Save link</button><button type="button" disabled={savingSettings} onClick={() => authDialog.current!.close()}>Cancel</button>
+          {linked && <button type="button" disabled={savingSettings} onClick={() => void changeLink(emptySettings)}>Unlink</button>}
+        </div>
+      </form>
+    </dialog>
+    <dialog ref={aboutDialog} aria-labelledby="help-heading">
+      <h2 id="help-heading">Using Sage &amp; Square</h2>
+      <ul>
+        <li>Draw with Apple Pencil or a mouse. Enable Pencil pressure in Canvas options for a thicker stroke.</li>
+        <li>Pinch with two fingers to zoom; drag with two fingers to pan. Tap with two fingers to undo or three to redo.</li>
+        <li>In iPad Safari, choose Share → Add to Home Screen. After the first online load, the editor can open offline. The gallery and Push need GitHub.</li>
+        <li>Push saves the current drawing to GitHub. This device keeps only one unpushed draft for recovery after a reload. Export a backup if you need another local copy.</li>
+      </ul>
+      <button onClick={() => aboutDialog.current!.close()}>Got it</button>
+    </dialog>
+    <dialog ref={discardDialog} aria-labelledby="discard-heading">
+      <h2 id="discard-heading">Discard unpushed changes?</h2>
+      <p>Going back to the gallery will remove this draft from the iPad. Push first to keep your changes on GitHub.</p>
+      <div className="row"><button onClick={discard}>Discard draft</button><button onClick={() => discardDialog.current!.close()} autoFocus>Keep drawing</button></div>
+    </dialog>
+  </div>
+}
+
+createRoot(document.getElementById('root')!).render(<App />)
