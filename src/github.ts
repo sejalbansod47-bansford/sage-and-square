@@ -1,0 +1,128 @@
+import { playbackFrames, type Project } from './art'
+import { exportGIF, exportPiskel, exportPNG, importPiskel } from './formats'
+
+export type GitHubSettings = { owner: string; repo: string; token: string }
+export type GalleryItem = { id: string; revision: string; name: string; width?: number; height?: number; thumbnail: string }
+export const repoKey = ({ owner, repo }: GitHubSettings) => (owner + '/' + repo).toLowerCase()
+
+export function validateSettings({ owner, repo, token }: GitHubSettings) {
+  if (!/^[a-z\d-]+$/i.test(owner) || !/^[a-z\d_.-]+$/i.test(repo) || repo === '.' || repo === '..' || !token) {
+    throw new Error('Enter a GitHub owner, repository and fine-grained token.')
+  }
+}
+
+function base64(bytes: Uint8Array) {
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(text)
+}
+
+class GitHubError extends Error {
+  constructor(readonly status: number, readonly detail: string) { super('GitHub ' + status + ': ' + detail) }
+}
+
+type Tree = { sha: string; tree: { path: string; type: string; sha: string }[] }
+type Head = { branch: string; revision: string; tree: string }
+const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+const emptyRepo = (error: unknown) => error instanceof GitHubError && error.status === 409 && /empty/i.test(error.detail)
+
+function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
+  validateSettings(settings)
+  const target = 'https://api.github.com/repos/' + settings.owner + '/' + settings.repo
+  async function send(path: string, method: string, data: unknown, accept: string) {
+    const response = await fetch(target + path, {
+      method, signal, cache: 'no-store', redirect: 'error',
+      headers: { Authorization: 'Bearer ' + settings.token, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    })
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}))
+      throw new GitHubError(response.status, error.message || response.statusText)
+    }
+    return response
+  }
+  async function json<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+    return (await send(path, method, data, 'application/vnd.github+json')).json()
+  }
+  async function raw(path: string, revision: string) {
+    return send('/contents/' + encodePath(path) + '?ref=' + encodeURIComponent(revision), 'GET', undefined, 'application/vnd.github.raw+json')
+  }
+  async function head(initialize = false): Promise<Head | undefined> {
+    const { default_branch } = await json<{ default_branch: string }>('')
+    const branch = encodePath(default_branch)
+    async function ref() { return json<{ object: { sha: string } }>('/git/ref/heads/' + branch) }
+    let parent
+    try { parent = await ref() }
+    catch (error) {
+      if (!emptyRepo(error)) throw error
+      if (!initialize) return undefined
+      await json('/contents/.sage-and-square', 'PUT', {
+        message: 'Initialize Sage & Square art repository',
+        content: btoa('Sage & Square art repository\n'),
+      })
+      parent = await ref()
+    }
+    const revision = parent.object.sha
+    const { tree } = await json<{ tree: { sha: string } }>('/git/commits/' + revision)
+    return { branch, revision, tree: tree.sha }
+  }
+  return { head, json, raw }
+}
+
+export async function listArt(settings: GitHubSettings, signal?: AbortSignal): Promise<GalleryItem[]> {
+  const api = gitHub(settings, signal), head = await api.head()
+  if (!head) return []
+  const root = await api.json<Tree>('/git/trees/' + head.tree)
+  const art = root.tree.find(entry => entry.path === 'art' && entry.type === 'tree')
+  if (!art) return []
+  const contents = await api.json<Tree>('/git/trees/' + art.sha)
+  const entries = await Promise.all(contents.tree.filter(entry => entry.type === 'tree' && /^[a-f\d-]{36}$/i.test(entry.path)).map(async ({ path: id }) => {
+    const folder = 'art/' + id + '/'
+    const [metadata, preview] = await Promise.all([
+      api.raw(folder + 'project.json', head.revision).then(response => response.json()).catch(error => {
+        if (error instanceof GitHubError && error.status === 404) return {}
+        throw error
+      }),
+      api.raw(folder + 'preview.png', head.revision).catch(error => {
+        if (error instanceof GitHubError && error.status === 404) return undefined
+        throw error
+      }),
+    ])
+    if (!preview) return undefined
+    const thumbnail = 'data:image/png;base64,' + base64(new Uint8Array(await preview.arrayBuffer()))
+    return {
+      id, revision: head.revision, thumbnail,
+      name: typeof metadata?.name === 'string' ? metadata.name : 'Project ' + id.slice(0, 8),
+      width: Number.isInteger(metadata?.width) ? metadata.width as number : undefined,
+      height: Number.isInteger(metadata?.height) ? metadata.height as number : undefined,
+    }
+  }))
+  return entries.filter(item => item !== undefined).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export async function openArt(settings: GitHubSettings, item: GalleryItem) {
+  const response = await gitHub(settings).raw('art/' + item.id + '/project.piskel', item.revision)
+  const project = await importPiskel(await response.text())
+  return { ...project, id: item.id }
+}
+
+export async function pushArt(settings: GitHubSettings, project: Project) {
+  const api = gitHub(settings)
+  const files = {
+    'preview.png': exportPNG(project, playbackFrames(project)[0], 1).split(',')[1],
+    'animation.gif': base64(exportGIF(project)),
+    'project.piskel': base64(new TextEncoder().encode(exportPiskel(project))),
+    'project.json': base64(new TextEncoder().encode(JSON.stringify({ name: project.name, width: project.width, height: project.height }))),
+  }
+  const { branch, revision, tree: base_tree } = (await api.head(true))!
+  const tree = await Promise.all(Object.entries(files).map(async ([name, content]) => {
+    const { sha } = await api.json<{ sha: string }>('/git/blobs', 'POST', { encoding: 'base64', content })
+    return { path: 'art/' + project.id + '/' + name, mode: '100644', type: 'blob', sha }
+  }))
+  const { sha: nextTree } = await api.json<{ sha: string }>('/git/trees', 'POST', { base_tree, tree })
+  const url = 'https://github.com/' + settings.owner + '/' + settings.repo
+  if (nextTree === base_tree) return { url: url + '/tree/' + branch + '/art', changed: false }
+  const { sha } = await api.json<{ sha: string }>('/git/commits', 'POST', { message: 'Sage & Square: save ' + project.name, tree: nextTree, parents: [revision] })
+  await api.json('/git/refs/heads/' + branch, 'PATCH', { sha, force: false })
+  return { url: url + '/commit/' + sha, changed: true }
+}
