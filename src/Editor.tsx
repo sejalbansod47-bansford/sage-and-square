@@ -47,13 +47,11 @@ export function editFps(state: EditorTimeline, input: string): EditorTimeline {
   return { ...next, fpsEntry: { input, changed: true } }
 }
 
-function AnimationPreview({ project, frame }: { project: Project; frame: number }) {
+function AnimationPreview({ project, pausedFrame, onPauseFrame }: { project: Project; pausedFrame: number; onPauseFrame: (frame: number) => void }) {
   const [playing, setPlaying] = useState(true)
   const [index, setIndex] = useState(0)
-  const [pausedFrame, setPausedFrame] = useState(frame)
   const frames = playbackFrames(project)
   const playingFrame = frames[index % frames.length]
-  useEffect(() => { setPausedFrame(frame) }, [frame])
   useEffect(() => {
     if (!playing || frames.length < 2) return
     const timer = setInterval(() => setIndex(i => (i + 1) % frames.length), 1000 / project.fps)
@@ -61,7 +59,7 @@ function AnimationPreview({ project, frame }: { project: Project; frame: number 
   }, [playing, frames.length, project.fps])
   return <div className="preview-panel">
     <div className="section-title"><h2>Preview</h2><button onClick={() => {
-      if (playing) setPausedFrame(playingFrame)
+      if (playing) onPauseFrame(playingFrame)
       setPlaying(!playing)
     }}>{playing ? 'Pause' : 'Play'}</button></div>
     <div className="preview-image checker"><PixelCanvas raster={composite(project, playing ? playingFrame : Math.min(pausedFrame, frameCount(project) - 1))} /></div>
@@ -74,6 +72,7 @@ export function Editor({ initial, onChange, error }: Props) {
   const project = timeline.current
   const [layerChoice, setLayerChoice] = useState(0)
   const [frameChoice, setFrameChoice] = useState(0)
+  const [pausedFrame, setPausedFrame] = useState(0)
   const layer = Math.min(layerChoice, project.layers.length - 1), frame = Math.min(frameChoice, frameCount(project) - 1)
   const selectedFrame = useRef<HTMLButtonElement>(null)
   const [tool, setTool] = useState<Tool>('pen')
@@ -150,11 +149,15 @@ export function Editor({ initial, onChange, error }: Props) {
     })
     setLayerChoice(next)
   }
+  function selectFrame(index: number) {
+    setFrameChoice(index)
+    setPausedFrame(index)
+  }
   function editFrame(action: Parameters<typeof frameEdit>[2]) {
     change(current => frameEdit(current, frame, action))
-    if (action === 'add' || action === 'duplicate') setFrameChoice(frame + 1)
-    if (action === 'delete') setFrameChoice(Math.max(0, frame - 1))
-    if (action === 'left' || action === 'right') setFrameChoice(clamp(frame + (action === 'left' ? -1 : 1), 0, frameCount(project) - 1))
+    if (action === 'add' || action === 'duplicate') selectFrame(frame + 1)
+    if (action === 'delete') selectFrame(Math.max(0, frame - 1))
+    if (action === 'left' || action === 'right') selectFrame(clamp(frame + (action === 'left' ? -1 : 1), 0, frameCount(project) - 1))
   }
   function exportArt() {
     const base = slug(project.name)
@@ -256,7 +259,7 @@ export function Editor({ initial, onChange, error }: Props) {
       <div className="frame-editor">
         <div className="section-title"><h2>Frames</h2><label className="toggle"><input type="checkbox" checked={onion} onChange={event => setOnion(event.target.checked)} /> Onion skin</label></div>
         <div className="frames">
-          {Array.from({ length: frameCount(project) }, (_, i) => <button className="frame" key={i} ref={frame === i ? selectedFrame : undefined} aria-label={'Frame ' + (i + 1)} aria-pressed={frame === i} onClick={() => setFrameChoice(i)}>
+          {Array.from({ length: frameCount(project) }, (_, i) => <button className="frame" key={i} ref={frame === i ? selectedFrame : undefined} aria-label={'Frame ' + (i + 1)} aria-pressed={frame === i} onClick={() => selectFrame(i)}>
             <div className="checker"><PixelCanvas raster={composite(project, i)} /></div>{i + 1}{project.hiddenFrames.includes(i) ? ' · hidden' : ''}
           </button>)}
         </div>
@@ -272,7 +275,7 @@ export function Editor({ initial, onChange, error }: Props) {
             onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
         </div>
       </div>
-      <AnimationPreview project={project} frame={frame} />
+      <AnimationPreview project={project} pausedFrame={pausedFrame} onPauseFrame={setPausedFrame} />
     </section>
   </main>
 }
