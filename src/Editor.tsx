@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { clamp, composite, frameCount, frameEdit, fromHex, hexColor, history, newLayer, playbackFrames, push, redo, rgba, undo, withCel, type Layer, type Project, type Tool } from './art'
+import { clamp, composite, frameCount, frameEdit, fromHex, hexColor, history, newLayer, playbackFrames, push, redo, rgba, undo, withCel, type History, type Layer, type Project, type Tool } from './art'
 import { bytesFromData, download, exportGIF, exportPiskel, exportPNG, exportSheet, slug } from './formats'
 import { readLocal, writeLocal } from './storage'
 import { PixelCanvas, Surface } from './Surface'
@@ -36,7 +36,18 @@ export function fpsFromInput(input: string, fallback: number) {
   return input.trim() && Number.isFinite(value) ? clamp(Math.round(value), 1, 60) : fallback
 }
 
-function AnimationPreview({ project, frame, fps }: { project: Project; frame: number; fps: number }) {
+type EditorTimeline = History<Project> & { fpsEntry?: { input: string; changed: boolean } }
+
+export function editFps(state: EditorTimeline, input: string): EditorTimeline {
+  const fps = fpsFromInput(input, state.current.fps)
+  const changed = state.fpsEntry?.changed ?? false
+  if (fps === state.current.fps) return { ...state, fpsEntry: { input, changed } }
+  const current = { ...state.current, fps }
+  const next = changed ? { ...state, current } : push(state, current)
+  return { ...next, fpsEntry: { input, changed: true } }
+}
+
+function AnimationPreview({ project, frame }: { project: Project; frame: number }) {
   const [playing, setPlaying] = useState(true)
   const [index, setIndex] = useState(0)
   const [pausedFrame, setPausedFrame] = useState(frame)
@@ -45,9 +56,9 @@ function AnimationPreview({ project, frame, fps }: { project: Project; frame: nu
   useEffect(() => { setPausedFrame(frame) }, [frame])
   useEffect(() => {
     if (!playing || frames.length < 2) return
-    const timer = setInterval(() => setIndex(i => (i + 1) % frames.length), 1000 / fps)
+    const timer = setInterval(() => setIndex(i => (i + 1) % frames.length), 1000 / project.fps)
     return () => clearInterval(timer)
-  }, [playing, frames.length, fps])
+  }, [playing, frames.length, project.fps])
   return <div className="preview-panel">
     <div className="section-title"><h2>Preview</h2><button onClick={() => {
       if (playing) setPausedFrame(playingFrame)
@@ -59,7 +70,7 @@ function AnimationPreview({ project, frame, fps }: { project: Project; frame: nu
 
 type Props = { initial: Project; onChange: (project: Project) => void; error: (message: string) => void }
 export function Editor({ initial, onChange, error }: Props) {
-  const [timeline, setTimeline] = useState(() => history(initial))
+  const [timeline, setTimeline] = useState<EditorTimeline>(() => history(initial))
   const project = timeline.current
   const [layerChoice, setLayerChoice] = useState(0)
   const [frameChoice, setFrameChoice] = useState(0)
@@ -80,8 +91,6 @@ export function Editor({ initial, onChange, error }: Props) {
   const [onion, setOnion] = useState(false)
   const [scale, setScale] = useState(4)
   const [exportType, setExportType] = useState('png')
-  const [fpsInput, setFpsInput] = useState<string>()
-  const fps = fpsFromInput(fpsInput ?? '', project.fps)
   const [name, setName] = useState(project.name)
   const [layerName, setLayerName] = useState(project.layers[layer].name)
 
@@ -256,13 +265,14 @@ export function Editor({ initial, onChange, error }: Props) {
           <button aria-label="Move frame left" disabled={frame === 0} onClick={() => editFrame('left')}>←</button>
           <button aria-label="Move frame right" disabled={frame === frameCount(project) - 1} onClick={() => editFrame('right')}>→</button>
           <button aria-label="Delete frame" disabled={frameCount(project) === 1} onClick={() => editFrame('delete')}>Delete</button>
-          <label>FPS <input type="number" min="1" max="60" value={fpsInput ?? project.fps} onChange={event => setFpsInput(event.target.value)} onBlur={() => {
-            setFpsInput(undefined)
-            if (fps !== project.fps) change(current => ({ ...current, fps }))
-          }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
+          <label>FPS <input type="number" min="1" max="60" value={timeline.fpsEntry?.input ?? project.fps} onChange={event => {
+            const input = event.target.value
+            setTimeline(state => editFps(state, input))
+          }} onBlur={() => setTimeline(state => state.fpsEntry ? { ...state, fpsEntry: undefined } : state)}
+            onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
         </div>
       </div>
-      <AnimationPreview project={project} frame={frame} fps={fps} />
+      <AnimationPreview project={project} frame={frame} />
     </section>
   </main>
 }
