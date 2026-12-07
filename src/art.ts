@@ -26,6 +26,29 @@ export function newProject(name: string, width = 32, height = 32): Project {
   return { id: crypto.randomUUID(), name, description: '', width, height, fps: 12, layers: [newLayer(width, height, 'Layer 1')], hiddenFrames: [] }
 }
 
+export function activeLayerIndex(layers: Layer[], id: string) {
+  const index = layers.findIndex(layer => layer.id === id)
+  return index === -1 ? layers.length - 1 : index
+}
+
+export function nextLayerName(layers: Layer[]) {
+  const names = new Set(layers.map(layer => layer.name))
+  let number = layers.length + 1
+  while (names.has('Layer ' + number)) number++
+  return 'Layer ' + number
+}
+
+export function patchLayer(project: Project, id: string, patch: Partial<Pick<Layer, 'name' | 'visible' | 'opacity'>>): Project {
+  const index = project.layers.findIndex(layer => layer.id === id)
+  if (index === -1) return project
+  const layer = project.layers[index]
+  const updated = { ...layer, ...patch }
+  if (updated.name === layer.name && updated.visible === layer.visible && updated.opacity === layer.opacity) return project
+  const layers = project.layers.slice()
+  layers[index] = updated
+  return { ...project, layers }
+}
+
 export function withCel(project: Project, layer: number, frame: number, pixels: Uint32Array): Project {
   if (pixels.every((color, i) => color === project.layers[layer].cels[frame][i])) return project
   return { ...project, layers: project.layers.map((item, i) => i === layer ? { ...item, cels: item.cels.map((cel, j) => j === frame ? pixels : cel) } : item) }
