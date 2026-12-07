@@ -2,6 +2,15 @@ import { clamp, hexColor, rgba } from './art'
 
 export type Palette = { name: string; colors: string[] }
 
+export function findPaletteForEdit(previous: Palette[], index: number, latest: Palette[]) {
+  if (index <= 0 || index >= previous.length) return -1
+  if (JSON.stringify(previous) === JSON.stringify(latest)) return index
+  const selected = JSON.stringify(previous[index])
+  const matches = (palette: Palette, index: number) => index > 0 && JSON.stringify(palette) === selected
+  if (previous.filter(matches).length !== 1 || latest.filter(matches).length !== 1) return -1
+  return latest.findIndex(matches)
+}
+
 export function parsePalette(text: string): Palette {
   if (text.startsWith('GIMP Palette')) {
     const colors = text.split(/\r?\n/).flatMap(line => {

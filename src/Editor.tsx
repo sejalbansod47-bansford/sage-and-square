@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { activeLayerIndex, clamp, composite, frameCount, frameEdit, fromHex, hexColor, history, newLayer, nextLayerName, patchLayer, playbackFrames, push, redo, undo, withCel, type Project, type Tool } from './art'
 import { bytesFromData, download, exportGIF, exportPiskel, exportPNG, exportSheet, slug } from './formats'
-import { parsePalette, type Palette } from './palettes'
+import { findPaletteForEdit, parsePalette, type Palette } from './palettes'
 import { readLocal, writeLocal } from './storage'
 import { PixelCanvas, Surface } from './Surface'
 
@@ -101,7 +101,22 @@ export function Editor({ initial, onChange, error }: Props) {
   }
 
   function addPalette(next: Palette) {
-    savePalettes([...palettes, next], palettes.length)
+    const latest = readLocal('palettes', [starter])
+    savePalettes([...latest, next], latest.length)
+  }
+
+  function editPalette(name?: string) {
+    const latest = readLocal('palettes', [starter])
+    const index = findPaletteForEdit(palettes, paletteIndex, latest)
+    if (index === -1) {
+      setPalettes(latest)
+      setPaletteIndex(0)
+      setPaletteName('')
+      setPaletteError('Palettes changed in another tab. Select a palette and try again.')
+      return
+    }
+    if (name === undefined) savePalettes(latest.filter((_, i) => i !== index), 0)
+    else savePalettes(latest.map((item, i) => i === index ? { ...item, name } : item), index)
   }
 
   function addLayer() {
@@ -187,10 +202,10 @@ export function Editor({ initial, onChange, error }: Props) {
             {paletteError && <small role="alert">{paletteError}</small>}
             <button onClick={() => download(new Blob([JSON.stringify(palette)], { type: 'application/json' }), slug(palette.name) + '.json')}>Export palette</button>
             <button disabled={paletteIndex === 0 || !paletteName.trim()} onClick={() => {
-              savePalettes(palettes.map((item, index) => index === paletteIndex ? { ...item, name: paletteName.trim() } : item), paletteIndex)
+              editPalette(paletteName.trim())
             }}>Rename palette</button>
             <button disabled={paletteIndex === 0} onClick={() => {
-              if (window.confirm('Delete the palette “' + palette.name + '”?')) savePalettes(palettes.filter((_, index) => index !== paletteIndex), 0)
+              if (window.confirm('Delete the palette “' + palette.name + '”?')) editPalette()
             }}>Delete palette</button>
           </details>
         </section>
