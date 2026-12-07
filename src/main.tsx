@@ -3,12 +3,21 @@ import { createRoot } from 'react-dom/client'
 import { newProject, type Project } from './art'
 import { Editor } from './Editor'
 import { importPiskel } from './formats'
-import { listArt, openArt, pushArt, repoKey, validateSettings, type GalleryItem, type GitHubSettings } from './github'
+import { listArt, openArt, pushArt, repoKey, validateSettings, verifyLink, type GalleryItem, type GitHubSettings } from './github'
 import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
 import './styles.css'
 
-const emptySettings = { owner: '', repo: '', token: '' }
+const emptySettings: GitHubSettings = { owner: '', repo: '', token: '' }
 type Workspace = { current: Project; pushed?: Project }
+
+function readGitHubSettings(): GitHubSettings {
+  const saved = readLocal<Partial<GitHubSettings>>('github', emptySettings)
+  return {
+    owner: typeof saved?.owner === 'string' ? saved.owner : '',
+    repo: typeof saved?.repo === 'string' ? saved.repo : '',
+    token: typeof saved?.token === 'string' ? saved.token : '',
+  }
+}
 
 function App() {
   const [gallery, setGallery] = useState<GalleryItem[]>([])
@@ -19,10 +28,13 @@ function App() {
   const openWorkspace = useRef<Workspace>(undefined)
   const [booting, setBooting] = useState(true)
   const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean }>()
-  const [settings, setSettings] = useState<GitHubSettings>(() => readLocal('github', emptySettings))
+  const [settings, setSettings] = useState<GitHubSettings>(readGitHubSettings)
   const [pushing, setPushing] = useState(false)
   const [opening, setOpening] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [authKey, setAuthKey] = useState(0)
+  const [pendingLink, setPendingLink] = useState<GitHubSettings | null>(null)
   const createDialog = useRef<HTMLDialogElement>(null)
   const authDialog = useRef<HTMLDialogElement>(null)
   const aboutDialog = useRef<HTMLDialogElement>(null)
@@ -39,7 +51,7 @@ function App() {
   }
 
   useEffect(() => {
-    const savedLink = readLocal('github', emptySettings)
+    const savedLink = readGitHubSettings()
     readDraft().then(draft => {
       if (!draft || !savedLink.token || draft.repository !== repoKey(savedLink)) return
       showWorkspace({ current: draft.project })
@@ -123,18 +135,52 @@ function App() {
     event.currentTarget.reset()
   }
 
-  function link(event: FormEvent<HTMLFormElement>) {
+  function openAuthDialog() {
+    setAuthError('')
+    setPendingLink(null)
+    setAuthKey(count => count + 1)
+    authDialog.current!.showModal()
+  }
+
+  function closeAuthDialog() {
+    setAuthError('')
+    setPendingLink(null)
+    authDialog.current!.close()
+  }
+
+  async function link(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const values = new FormData(event.currentTarget)
     const next = Object.fromEntries(['owner', 'repo', 'token'].map(key => [key, String(values.get(key)).trim()])) as GitHubSettings
+    setAuthError('')
+    setPendingLink(null)
     try { validateSettings(next) }
-    catch (error) { report((error as Error).message); authDialog.current!.close(); return }
-    void changeLink(next)
+    catch (error) { setAuthError((error as Error).message); return }
+    setSavingSettings(true)
+    try {
+      await verifyLink(next)
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not verify the GitHub repository.')
+      setSavingSettings(false)
+      return
+    }
+    const switching = repoKey(next) !== repoKey(settings)
+    if (switching && dirty) {
+      setPendingLink(next)
+      setSavingSettings(false)
+      return
+    }
+    await applyLink(next)
   }
 
-  async function changeLink(next: GitHubSettings) {
+  function requestUnlink() {
+    setAuthError('')
+    if (dirty) { setPendingLink(emptySettings); return }
+    void applyLink(emptySettings)
+  }
+
+  async function applyLink(next: GitHubSettings) {
     const switching = !next.token || repoKey(next) !== repoKey(settings)
-    if (switching && dirty && !window.confirm('This drawing has not been pushed. Changing repositories will discard the draft on this iPad. Continue?')) return
     setSavingSettings(true)
     try {
       if (switching && openWorkspace.current) {
@@ -145,8 +191,9 @@ function App() {
       setGallery([])
       setSettings(next)
       setStatus({ text: next.token ? 'GitHub repository linked on this device.' : 'GitHub link removed from this device.' })
-    } catch { report('Could not change GitHub settings on this device.') }
-    finally { setSavingSettings(false); authDialog.current!.close() }
+      closeAuthDialog()
+    } catch { setAuthError('Could not save GitHub settings on this device.') }
+    finally { setSavingSettings(false) }
   }
 
   async function push() {
@@ -171,7 +218,7 @@ function App() {
       </button>
       <nav className="row" aria-label="Studio">
         {project && <button onClick={toGallery} disabled={pushing}>Projects</button>}
-        <button onClick={() => authDialog.current!.showModal()} disabled={booting || opening || pushing}>{linked ? 'GitHub settings' : 'Link GitHub'}</button>
+        <button onClick={openAuthDialog} disabled={booting || opening || pushing}>{linked ? 'GitHub settings' : 'Link GitHub'}</button>
         {linked && project && <button className="primary" onClick={push} disabled={pushing || !dirty}>{pushing ? 'Pushing…' : 'Push'}</button>}
         <button aria-label="Help and installation" onClick={() => aboutDialog.current!.showModal()}>?</button>
       </nav>
@@ -187,7 +234,7 @@ function App() {
         <h1>Little squares.<br />Big ideas.</h1>
         <p>Draw and animate on your iPad. Push to GitHub to save each drawing to your gallery.</p>
         <div className="row">
-          {!linked ? <button className="primary" disabled={booting} onClick={() => authDialog.current!.showModal()}>Link your art repository</button> : <>
+          {!linked ? <button className="primary" disabled={booting} onClick={openAuthDialog}>Link your art repository</button> : <>
           <button className="primary" disabled={!ready} onClick={() => createDialog.current!.showModal()}>+ New project</button>
           <label className={'file-button' + (!ready ? ' disabled' : '')}>Import Piskel<input type="file" accept=".piskel,.json" disabled={!ready} onChange={async event => {
             const file = event.currentTarget.files?.[0]
@@ -204,7 +251,7 @@ function App() {
       </section>
       <section aria-label="Saved projects">
         <div className="section-title"><h2>Your GitHub projects</h2>
-          {linked && <button onClick={() => setRefresh(count => count + 1)} disabled={galleryState === 'loading' || opening}>Refresh</button>}
+          {linked && <button onClick={() => { setStatus(undefined); setRefresh(count => count + 1) }} disabled={galleryState === 'loading' || opening}>Refresh</button>}
         </div>
         <div className="project-grid">{gallery.map(item => <article key={item.id} className="project-card panel">
           <button className="project-open" disabled={!ready || galleryState === 'loading'} onClick={() => open(item)}>
@@ -230,18 +277,27 @@ function App() {
         <div className="row"><button className="primary" type="submit">Create canvas</button><button type="button" onClick={() => createDialog.current!.close()}>Cancel</button></div>
       </form>
     </dialog>
-    <dialog ref={authDialog} aria-labelledby="github-heading">
-      <form key={settings.owner + '/' + settings.repo + '/' + linked} onSubmit={link} autoComplete="off">
+    <dialog ref={authDialog} aria-labelledby="github-heading" onCancel={event => { if (savingSettings) event.preventDefault(); else { setAuthError(''); setPendingLink(null) } }}>
+      <form key={authKey} onSubmit={link} onInput={() => { if (pendingLink) setPendingLink(null) }} autoComplete="off">
         <h2 id="github-heading">Link your GitHub art repository</h2>
         <p>Create a separate GitHub repository, then create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for just that repository with Contents: Read and write. Use a private repository if you don't want your art to be public.</p>
         <label>GitHub owner<input name="owner" defaultValue={settings.owner} required /></label>
         <label>Art repository<input name="repo" defaultValue={settings.repo} required /></label>
         <label>Fine-grained token<input name="token" type="password" defaultValue={settings.token} required /></label>
-        <p>GitHub stores your saved drawings. This browser keeps your link settings and just one unpushed draft so you can resume after a reload.</p>
-        <div className="row">
-          <button type="submit" className="primary" disabled={savingSettings}>Save link</button><button type="button" disabled={savingSettings} onClick={() => authDialog.current!.close()}>Cancel</button>
-          {linked && <button type="button" disabled={savingSettings} onClick={() => void changeLink(emptySettings)}>Unlink</button>}
-        </div>
+        {authError && <p className="dialog-error" role="alert">{authError}</p>}
+        {pendingLink ? <div className="dialog-confirm" role="alert">
+          <p>{pendingLink.token ? 'This drawing has not been pushed. Switching repositories will discard the draft on this iPad.' : 'This drawing has not been pushed. Unlinking GitHub will discard the draft on this iPad.'}</p>
+          <div className="row">
+            <button type="button" className="primary" disabled={savingSettings} onClick={() => void applyLink(pendingLink)}>{pendingLink.token ? 'Discard draft & switch' : 'Discard draft & unlink'}</button>
+            <button type="button" disabled={savingSettings} onClick={() => setPendingLink(null)}>Keep drawing</button>
+          </div>
+        </div> : <>
+          <p>GitHub stores your saved drawings. This browser keeps your link settings and just one unpushed draft so you can resume after a reload.</p>
+          <div className="row">
+            <button type="submit" className="primary" disabled={savingSettings}>{savingSettings ? 'Checking…' : 'Save link'}</button><button type="button" disabled={savingSettings} onClick={closeAuthDialog}>Cancel</button>
+            {linked && <button type="button" disabled={savingSettings} onClick={requestUnlink}>Unlink</button>}
+          </div>
+        </>}
       </form>
     </dialog>
     <dialog ref={aboutDialog} aria-labelledby="help-heading">

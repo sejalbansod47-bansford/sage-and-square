@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { newProject } from './art'
-import { listArt, openArt, pushArt } from './github'
+import { listArt, openArt, pushArt, validateSettings, verifyLink } from './github'
 
 vi.mock('./formats', () => ({
   exportPNG: () => 'data:image/png;base64,UE5H',
@@ -73,4 +73,68 @@ it('shows an empty gallery before first Push and initializes an empty repository
   expect(initialized).toBe(false)
   expect(await pushArt(settings, newProject('Drawing', 8, 8))).toEqual({ url: 'https://github.com/example/art-studio/commit/saved', changed: true })
   expect(blobs).toBe(4)
+})
+
+it('validates owner, repository and token formatting with actionable errors', () => {
+  expect(() => validateSettings({ owner: 'example', repo: 'https://github.com/example/art', token: 'tok' })).toThrow(/not a URL or owner\/repo/i)
+  expect(() => validateSettings({ owner: 'example', repo: 'example/art', token: 'tok' })).toThrow(/not a URL or owner\/repo/i)
+  expect(() => validateSettings({ owner: 'example', repo: 'art', token: 'tok with space' })).toThrow(/no spaces or line breaks/i)
+  expect(() => validateSettings(settings)).not.toThrow()
+})
+
+it('verifies GitHub link and reports friendly errors for 401, 403, read-only, 404, and offline', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json({ default_branch: 'main', permissions: { push: true } })))
+  await expect(verifyLink(settings)).resolves.toBeUndefined()
+
+  vi.stubGlobal('fetch', vi.fn(async () => json({ default_branch: 'main', permissions: { push: false } })))
+  await expect(verifyLink(settings)).rejects.toThrow(/read-only.*Contents: Read and write/i)
+
+  vi.stubGlobal('fetch', vi.fn(async () => json({ message: 'Bad credentials' }, 401)))
+  await expect(verifyLink(settings)).rejects.toThrow(/rejected your token \(401\)/i)
+
+  vi.stubGlobal('fetch', vi.fn(async () => json({ message: 'Resource not accessible by personal access token' }, 403)))
+  await expect(verifyLink(settings)).rejects.toThrow(/denied access \(403\).*Contents: Read and write/i)
+
+  vi.stubGlobal('fetch', vi.fn(async () => json({ message: 'Not Found' }, 404)))
+  await expect(verifyLink(settings)).rejects.toThrow(/not found on GitHub \(404\)/i)
+
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+  await expect(verifyLink(settings)).rejects.toThrow(/Could not reach GitHub/i)
+})
+
+it('falls back to a default name when a project.json file is corrupt instead of breaking the gallery', async () => {
+  const get = vi.fn(async (url: string) => {
+    const path = url.slice(target.length)
+    switch (path) {
+      case '': return json({ default_branch: 'main' })
+      case '/git/ref/heads/main': return json({ object: { sha: 'head' } })
+      case '/git/commits/head': return json({ tree: { sha: 'root' } })
+      case '/git/trees/root': return json({ tree: [{ path: 'art', type: 'tree', sha: 'art' }] })
+      case '/git/trees/art': return json({ tree: [{ path: id, type: 'tree', sha: 'project' }] })
+      case '/contents/art/' + id + '/project.json?ref=head': return new Response('{broken json')
+      case '/contents/art/' + id + '/preview.png?ref=head': return new Response('PNG')
+      default: throw new Error('Unexpected request: ' + url)
+    }
+  })
+  vi.stubGlobal('fetch', get)
+  const gallery = await listArt(settings)
+  expect(gallery).toEqual([{ id, revision: 'head', name: 'Project 00000000', width: undefined, height: undefined, thumbnail: 'data:image/png;base64,UE5H' }])
+})
+
+it('reports an actionable error when a repeat push hits a non-fast-forward conflict', async () => {
+  const request = vi.fn(async (url: string) => {
+    const path = url.slice(target.length)
+    switch (path) {
+      case '': return json({ default_branch: 'main' })
+      case '/git/ref/heads/main': return json({ object: { sha: 'head' } })
+      case '/git/commits/head': return json({ tree: { sha: 'root' } })
+      case '/git/blobs': return json({ sha: 'blob' }, 201)
+      case '/git/trees': return json({ sha: 'next' }, 201)
+      case '/git/commits': return json({ sha: 'saved' }, 201)
+      case '/git/refs/heads/main': return json({ message: 'Update is not a fast forward' }, 422)
+      default: throw new Error('Unexpected request: ' + url)
+    }
+  })
+  vi.stubGlobal('fetch', request)
+  await expect(pushArt(settings, newProject('Drawing', 8, 8))).rejects.toThrow(/changed elsewhere.*Try Push again/i)
 })
