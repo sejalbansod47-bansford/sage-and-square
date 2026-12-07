@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { editFps, fpsFromInput } from './Editor'
-import { history, newProject, push, rgba, undo, withCel } from './art'
+import { history, newProject, push, redo, rgba, undo, withCel } from './art'
 
 it('keeps the saved FPS while the entry is empty or invalid', () => {
   expect(fpsFromInput('', 12)).toBe(12)
@@ -32,4 +32,14 @@ it('undoes a stroke made during an FPS edit before undoing the FPS change', () =
   const drawn = push(entered, withCel(entered.current, 0, 0, Uint32Array.of(rgba(1, 2, 3))))
   expect(undo(drawn).current).toBe(entered.current)
   expect(undo(undo(drawn)).current).toBe(project)
+})
+
+it('preserves undo and redo history when the FPS is retyped without changing it', () => {
+  const project = newProject('Animation')
+  const future = { ...project, fps: 24 }
+  const base = undo(push(history(project), future))
+  const final = editFps(editFps(base, '1'), '12')
+  expect(final.current).toBe(project)
+  expect(final.past).toBe(base.past)
+  expect(redo(final).current).toBe(future)
 })

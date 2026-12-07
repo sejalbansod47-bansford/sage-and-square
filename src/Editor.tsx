@@ -36,15 +36,13 @@ export function fpsFromInput(input: string, fallback: number) {
   return input.trim() && Number.isFinite(value) ? clamp(Math.round(value), 1, 60) : fallback
 }
 
-type EditorTimeline = History<Project> & { fpsEntry?: { input: string; changed: boolean } }
+type EditorTimeline = History<Project> & { fpsEntry?: { input: string; base: History<Project> } }
 
 export function editFps(state: EditorTimeline, input: string): EditorTimeline {
   const fps = fpsFromInput(input, state.current.fps)
-  const changed = state.fpsEntry?.changed ?? false
-  if (fps === state.current.fps) return { ...state, fpsEntry: { input, changed } }
-  const current = { ...state.current, fps }
-  const next = changed ? { ...state, current } : push(state, current)
-  return { ...next, fpsEntry: { input, changed: true } }
+  const base = state.fpsEntry?.base ?? state
+  const next = fps === base.current.fps ? base : push(base, state.current.fps === fps ? state.current : { ...base.current, fps })
+  return { ...next, fpsEntry: { input, base } }
 }
 
 function AnimationPreview({ project, pausedFrame, onPauseFrame }: { project: Project; pausedFrame: number; onPauseFrame: (frame: number) => void }) {
