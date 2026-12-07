@@ -221,7 +221,10 @@ export function Editor({ initial, onChange, error }: Props) {
             onBlur={() => { const name = layerName.trim() || selectedLayer.name; setLayerName(name); if (name !== selectedLayer.name) change(current => patchLayer(current, selectedLayer.id, { name })) }}
             onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
           <label className="range">Opacity <input ref={opacityInput} type="range" min="0" max="100" defaultValue={Math.round(selectedLayer.opacity * 100)}
-            onInput={event => setOpacityPreview({ id: selectedLayer.id, value: Number(event.currentTarget.value) / 100 })} /></label>
+            onInput={event => {
+              const percent = Number(event.currentTarget.value)
+              setOpacityPreview(percent === Math.round(selectedLayer.opacity * 100) ? undefined : { id: selectedLayer.id, value: percent / 100 })
+            }} /></label>
           {!selectedLayer.visible && <small>Show this layer to draw on it.</small>}
           <div className="row">
             <button aria-label="Move layer up" disabled={layer === project.layers.length - 1} onClick={() => orderLayer(1)}>↑</button>
