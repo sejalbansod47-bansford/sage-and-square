@@ -6,8 +6,14 @@ export type GalleryItem = { id: string; revision: string; name: string; width?: 
 export const repoKey = ({ owner, repo }: GitHubSettings) => (owner + '/' + repo).toLowerCase()
 
 export function validateSettings({ owner, repo, token }: GitHubSettings) {
+  if (owner.includes('/') || repo.includes('/')) {
+    throw new Error('Enter just the GitHub owner and repository name, not a URL or owner/repo.')
+  }
   if (!/^[a-z\d-]+$/i.test(owner) || !/^[a-z\d_.-]+$/i.test(repo) || repo === '.' || repo === '..' || !token) {
     throw new Error('Enter a GitHub owner, repository and fine-grained token.')
+  }
+  if (!/^[\x21-\x7e]+$/.test(token)) {
+    throw new Error('Enter a valid fine-grained token with no spaces or line breaks.')
   }
 }
 
@@ -17,8 +23,16 @@ function base64(bytes: Uint8Array) {
   return btoa(text)
 }
 
+function formatGitHubError(status: number, detail: string) {
+  if (status === 401) return 'GitHub rejected your token (401). Check that it is valid and has not expired.'
+  if (status === 403) return 'GitHub denied access (403). Grant this token Contents: Read and write for this repository.'
+  if (status === 404) return 'Repository or file not found on GitHub (404). Check the owner, repository name, and token access.'
+  if (status === 422 && /fast forward/i.test(detail)) return 'GitHub rejected the push because the repository changed elsewhere. Try Push again.'
+  return 'GitHub ' + status + ': ' + detail
+}
+
 class GitHubError extends Error {
-  constructor(readonly status: number, readonly detail: string) { super('GitHub ' + status + ': ' + detail) }
+  constructor(readonly status: number, readonly detail: string) { super(formatGitHubError(status, detail)) }
 }
 
 type Tree = { sha: string; tree: { path: string; type: string; sha: string }[] }
@@ -30,11 +44,17 @@ function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
   validateSettings(settings)
   const target = 'https://api.github.com/repos/' + settings.owner + '/' + settings.repo
   async function send(path: string, method: string, data: unknown, accept: string) {
-    const response = await fetch(target + path, {
-      method, signal, cache: 'no-store', redirect: 'error',
-      headers: { Authorization: 'Bearer ' + settings.token, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: data === undefined ? undefined : JSON.stringify(data),
-    })
+    let response: Response
+    try {
+      response = await fetch(target + path, {
+        method, signal, cache: 'no-store', redirect: 'error',
+        headers: { Authorization: 'Bearer ' + settings.token, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: data === undefined ? undefined : JSON.stringify(data),
+      })
+    } catch (error) {
+      if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+      throw new Error('Could not reach GitHub. Check your internet connection and try again.')
+    }
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
       throw new GitHubError(response.status, error.message || response.statusText)
@@ -69,6 +89,13 @@ function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
   return { head, json, raw }
 }
 
+export async function verifyLink(settings: GitHubSettings, signal?: AbortSignal) {
+  const repo = await gitHub(settings, signal).json<{ default_branch?: string; permissions?: { push?: boolean } }>('')
+  if (repo.permissions && repo.permissions.push === false) {
+    throw new Error('This token has read-only access. Grant Contents: Read and write for this repository.')
+  }
+}
+
 export async function listArt(settings: GitHubSettings, signal?: AbortSignal): Promise<GalleryItem[]> {
   const api = gitHub(settings, signal), head = await api.head()
   if (!head) return []
@@ -80,7 +107,7 @@ export async function listArt(settings: GitHubSettings, signal?: AbortSignal): P
     const folder = 'art/' + id + '/'
     const [metadata, preview] = await Promise.all([
       api.raw(folder + 'project.json', head.revision).then(response => response.json()).catch(error => {
-        if (error instanceof GitHubError && error.status === 404) return {}
+        if (error instanceof SyntaxError || (error instanceof GitHubError && error.status === 404)) return {}
         throw error
       }),
       api.raw(folder + 'preview.png', head.revision).catch(error => {

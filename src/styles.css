@@ -144,6 +144,9 @@ dialog input { min-width: 0; width: 100%; }
 dialog p, dialog li { color: var(--muted); font-size: .94rem; }
 dialog > p { margin: 8px 0; }
 dialog li + li { margin-top: 6px; }
+dialog .dialog-error { padding: 8px 10px; border-radius: 8px; background: #f9e4de; color: #6a2924; }
+dialog .dialog-confirm { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: #f6ecd7; color: var(--ink); }
+dialog .dialog-confirm p { color: inherit; }
 
 @media (max-width: 630px) {
   .workspace { height: auto; grid-template-columns: minmax(78px, 100px) minmax(0, 1fr); }
