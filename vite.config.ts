@@ -18,16 +18,20 @@ const manifest = {
 
 function manifestOnly(): Plugin {
   const filename = 'manifest.webmanifest'
+  let manifestBase: string
   return {
     name: 'sage-square-manifest',
     apply: 'build',
+    configResolved(config) {
+      manifestBase = config.base.endsWith('/') ? config.base : config.base + '/'
+    },
     transformIndexHtml: () => [{
       tag: 'link',
-      attrs: { rel: 'manifest', href: base + filename, crossorigin: 'use-credentials' },
+      attrs: { rel: 'manifest', href: manifestBase + filename, crossorigin: 'use-credentials' },
       injectTo: 'head',
     }],
     generateBundle() {
-      this.emitFile({ type: 'asset', fileName: filename, source: JSON.stringify({ ...manifest, start_url: base, scope: base }) })
+      this.emitFile({ type: 'asset', fileName: filename, source: JSON.stringify({ ...manifest, start_url: manifestBase, scope: manifestBase }) })
     },
   }
 }
