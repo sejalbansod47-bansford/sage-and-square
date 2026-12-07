@@ -137,12 +137,12 @@ export function paint(pixels: Uint32Array, width: number, height: number, tool: 
     const rx = (bounds.width - 1) / 2, ry = (bounds.height - 1) / 2
     const cx = bounds.x + rx, cy = bounds.y + ry
     for (let x = bounds.x; x <= right; x++) {
-      const dy = ry * Math.sqrt(Math.max(0, 1 - ((x - cx) / rx) ** 2))
-      plot(x, Math.round(cy - dy)); plot(x, Math.round(cy + dy))
+      const top = Math.round(cy - ry * Math.sqrt(Math.max(0, 1 - ((x - cx) / rx) ** 2)))
+      plot(x, top); plot(x, bounds.y + bottom - top)
     }
     for (let y = bounds.y; y <= bottom; y++) {
-      const dx = rx * Math.sqrt(Math.max(0, 1 - ((y - cy) / ry) ** 2))
-      plot(Math.round(cx - dx), y); plot(Math.round(cx + dx), y)
+      const left = Math.round(cx - rx * Math.sqrt(Math.max(0, 1 - ((y - cy) / ry) ** 2)))
+      plot(left, y); plot(bounds.x + right - left, y)
     }
   } else line(a, b, plot)
 }

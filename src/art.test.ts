@@ -21,6 +21,23 @@ describe('drawing', () => {
   })
 })
 
+describe('ellipse', () => {
+  it('is symmetric inside every small bounding box', () => {
+    for (let w = 2; w <= 9; w++) for (let h = 2; h <= 9; h++) {
+      const pixels = new Uint32Array(10 * 10)
+      paint(pixels, 10, 10, 'ellipse', { x: 0, y: 0 }, { x: w - 1, y: h - 1 }, 1, 'off')
+      for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
+        const on = pixels[y * 10 + x]
+        if (x >= w || y >= h) expect(on).toBe(0)
+        else {
+          expect(pixels[y * 10 + w - 1 - x]).toBe(on)
+          expect(pixels[(h - 1 - y) * 10 + x]).toBe(on)
+        }
+      }
+    }
+  })
+})
+
 describe('project history', () => {
   it('finds the same layer on either side of undoing a reorder', () => {
     const project = newProject('Sketch', 8, 8)

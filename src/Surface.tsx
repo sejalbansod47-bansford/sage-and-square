@@ -40,6 +40,8 @@ export function Surface(props: Props) {
   const [draft, setDraft] = useState<Uint32Array>()
   const [selection, setSelection] = useState<Rect>()
   const [hover, setHover] = useState<Point>()
+  const committed = useRef<Uint32Array>(undefined)
+  const cel = project.layers[layer].cels[frame]
   const scale = Math.max(0.1, Math.min((size.width - 46) / width, (size.height - 46) / height)) * view.zoom
 
   useLayoutEffect(() => {
@@ -54,6 +56,16 @@ export function Surface(props: Props) {
     setDraft(undefined)
     setSelection(undefined)
   }, [layer, layerId, frame, tool])
+
+  useEffect(() => {
+    if (cel !== committed.current) setSelection(undefined)
+    committed.current = undefined
+  }, [cel])
+
+  function commit(pixels: Uint32Array) {
+    committed.current = pixels
+    props.commit(pixels)
+  }
 
   function setTransform(next: View) { transform.current = next; setView(next) }
 
@@ -70,7 +82,7 @@ export function Surface(props: Props) {
   }
 
   function updateStroke(event: PointerEvent<HTMLDivElement>, current: Stroke) {
-    const next = position(event.clientX, event.clientY, true)
+    const next = position(event.clientX, event.clientY, tool === 'selection')
     if (tool === 'selection') {
       if (current.rect) {
         const dx = next.x - current.start.x, dy = next.y - current.start.y
@@ -116,7 +128,7 @@ export function Surface(props: Props) {
     if (tool === 'fill') {
       const pixels = base.slice()
       paint(pixels, width, height, tool, start, start, used, mirror)
-      props.commit(pixels)
+      commit(pixels)
       props.drawn(used)
       return
     }
@@ -163,7 +175,7 @@ export function Surface(props: Props) {
     if (current?.id !== pointerId) return
     if (!cancelled) {
       if (event.clientX !== 0 || event.clientY !== 0) updateStroke(event, current)
-      if (tool !== 'selection' || current.rect) props.commit(current.pixels)
+      if (tool !== 'selection' || current.rect) commit(current.pixels)
       if (tool !== 'selection' && tool !== 'eraser') props.drawn(current.color)
     } else if (tool === 'selection') setSelection(current.rect)
     stroke.current = null

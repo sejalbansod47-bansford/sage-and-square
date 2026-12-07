@@ -13,9 +13,7 @@ export function drawRaster(canvas: HTMLCanvasElement, raster: Raster) {
   if (canvas.height !== raster.height) canvas.height = raster.height
   const context = canvas.getContext('2d')!
   const image = context.createImageData(raster.width, raster.height)
-  raster.pixels.forEach((color, i) => {
-    image.data.set([color & 255, color >>> 8 & 255, color >>> 16 & 255, color >>> 24], i * 4)
-  })
+  image.data.set(new Uint8ClampedArray(raster.pixels.buffer, raster.pixels.byteOffset, raster.pixels.byteLength))
   context.putImageData(image, 0, 0)
 }
 
