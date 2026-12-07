@@ -278,7 +278,7 @@ function App() {
       </form>
     </dialog>
     <dialog ref={authDialog} aria-labelledby="github-heading" onCancel={event => { if (savingSettings) event.preventDefault(); else { setAuthError(''); setPendingLink(null) } }}>
-      <form key={authKey} onSubmit={link} autoComplete="off">
+      <form key={authKey} onSubmit={link} onInput={() => { if (pendingLink) setPendingLink(null) }} autoComplete="off">
         <h2 id="github-heading">Link your GitHub art repository</h2>
         <p>Create a separate GitHub repository, then create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for just that repository with Contents: Read and write. Use a private repository if you don't want your art to be public.</p>
         <label>GitHub owner<input name="owner" defaultValue={settings.owner} required /></label>
