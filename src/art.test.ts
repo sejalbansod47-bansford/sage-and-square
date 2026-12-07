@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { composite, floodFill, frameEdit, history, moveSelection, newLayer, newProject, paint, push, redo, rgba, scaleRaster, spriteSheet, undo, withCel } from './art'
+import { activeLayerIndex, composite, floodFill, frameEdit, history, moveSelection, newLayer, newProject, nextLayerName, paint, patchLayer, push, redo, rgba, scaleRaster, spriteSheet, undo, withCel } from './art'
 
 describe('drawing', () => {
   it('floods connected pixels without crossing barriers, diagonals or row boundaries', () => {
@@ -22,6 +22,35 @@ describe('drawing', () => {
 })
 
 describe('project history', () => {
+  it('finds the same layer on either side of undoing a reorder', () => {
+    const project = newProject('Sketch', 8, 8)
+    const upper = newLayer(8, 8, 'Upper')
+    project.layers.push(upper)
+    const reordered = push(history(project), { ...project, layers: project.layers.slice().reverse() })
+    expect(activeLayerIndex(reordered.current.layers, upper.id)).toBe(0)
+    expect(activeLayerIndex(undo(reordered).current.layers, upper.id)).toBe(1)
+    expect(activeLayerIndex([project.layers[0]], upper.id)).toBe(0)
+  })
+
+  it('keeps default names unique when a lower layer has been deleted', () => {
+    const project = newProject('Sketch', 8, 8)
+    const top = newLayer(8, 8, 'Layer 3')
+    expect(nextLayerName([...project.layers, top])).toBe('Layer 4')
+  })
+
+  it('previews opacity without changing history and undoes a committed change', () => {
+    const project = newProject('Sketch', 8, 8)
+    const layer = project.layers[0]
+    const state = history(project)
+    const preview = patchLayer(project, layer.id, { opacity: .74 })
+    expect(preview.layers[0].opacity).toBe(.74)
+    expect(state.current.layers[0].opacity).toBe(1)
+    const changed = push(state, patchLayer(project, layer.id, { opacity: .5 }))
+    expect(undo(changed).current.layers[0].opacity).toBe(1)
+    expect(redo(undo(changed)).current.layers[0].opacity).toBe(.5)
+    expect(patchLayer(project, layer.id, { opacity: 1 })).toBe(project)
+  })
+
   it('undoes and redoes a cel edit; a new edit beyond undo clears redo', () => {
     const project = newProject('Sketch', 8, 8)
     const pixels = project.layers[0].cels[0].slice()
