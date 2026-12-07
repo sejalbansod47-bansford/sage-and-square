@@ -29,6 +29,7 @@ const fit: View = { zoom: 1, x: 0, y: 0 }
 export function Surface(props: Props) {
   const { project, layer, frame, tool, color, secondary, mirror, pressure, grid, onion } = props
   const { width, height } = project
+  const layerId = project.layers[layer].id
   const viewport = useRef<HTMLDivElement>(null)
   const scene = useRef<HTMLDivElement>(null)
   const stroke = useRef<Stroke | null>(null)
@@ -52,7 +53,7 @@ export function Surface(props: Props) {
     stroke.current = null
     setDraft(undefined)
     setSelection(undefined)
-  }, [layer, frame, tool])
+  }, [layer, layerId, frame, tool])
 
   function setTransform(next: View) { transform.current = next; setView(next) }
 
@@ -123,7 +124,6 @@ export function Surface(props: Props) {
     const current = stroke.current = { id: pointerId, start, last: start, base, pixels: base.slice(), rect, color: used }
     event.currentTarget.setPointerCapture(pointerId)
     updateStroke(event, current)
-    if (tool !== 'selection' && tool !== 'eraser') props.drawn(used)
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
@@ -164,6 +164,7 @@ export function Surface(props: Props) {
     if (!cancelled) {
       if (event.clientX !== 0 || event.clientY !== 0) updateStroke(event, current)
       if (tool !== 'selection' || current.rect) props.commit(current.pixels)
+      if (tool !== 'selection' && tool !== 'eraser') props.drawn(current.color)
     } else if (tool === 'selection') setSelection(current.rect)
     stroke.current = null
     setDraft(undefined)

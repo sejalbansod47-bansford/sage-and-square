@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
-import { clamp, composite, frameCount, frameEdit, fromHex, hexColor, history, newLayer, playbackFrames, push, redo, rgba, undo, withCel, type Layer, type Project, type Tool } from './art'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { activeLayerIndex, clamp, composite, frameCount, frameEdit, fromHex, hexColor, history, newLayer, nextLayerName, patchLayer, playbackFrames, push, redo, undo, withCel, type Project, type Tool } from './art'
 import { bytesFromData, download, exportGIF, exportPiskel, exportPNG, exportSheet, slug } from './formats'
+import { findPaletteForEdit, parsePalette, type Palette } from './palettes'
 import { readLocal, writeLocal } from './storage'
 import { PixelCanvas, Surface } from './Surface'
 
@@ -11,25 +12,7 @@ const tools: { id: Tool; icon: string; label: string }[] = [
   { id: 'eyedropper', icon: '♢', label: 'Eyedropper' }, { id: 'selection', icon: '⬚', label: 'Select / move' },
 ]
 const swatches = ['#24372d', '#f4f5ee', '#8fb18a', '#c6d6ac', '#e9bc77', '#d07a75', '#ac5471', '#626998', '#7ea9bc', '#406b92', '#614735', '#262235']
-type Palette = { name: string; colors: string[] }
 const starter = { name: 'Sage studio', colors: swatches }
-
-function parsePalette(text: string): Palette {
-  if (text.startsWith('GIMP Palette')) {
-    const colors = text.split(/\r?\n/).flatMap(line => {
-      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)/)
-      return match ? [hexColor(rgba(...match.slice(1).map(n => clamp(Number(n), 0, 255)) as [number, number, number]))] : []
-    })
-    if (colors.length) return { name: text.match(/^Name:\s*(.+)$/m)?.[1].trim() || 'Imported palette', colors }
-  } else {
-    const value = JSON.parse(text)
-    const colors: unknown = Array.isArray(value) ? value : value?.colors
-    if (Array.isArray(colors) && colors.length && colors.every(s => typeof s === 'string' && /^#[\da-f]{6}$/i.test(s))) {
-      return { name: typeof value?.name === 'string' ? value.name : 'Imported palette', colors }
-    }
-  }
-  throw new Error('Import a .gpl palette or a JSON list of hex colors.')
-}
 
 function AnimationPreview({ project, frame }: { project: Project; frame: number }) {
   const [playing, setPlaying] = useState(true)
@@ -50,9 +33,13 @@ type Props = { initial: Project; onChange: (project: Project) => void; error: (m
 export function Editor({ initial, onChange, error }: Props) {
   const [timeline, setTimeline] = useState(() => history(initial))
   const project = timeline.current
-  const [layerChoice, setLayerChoice] = useState(0)
+  const [layerChoice, setLayerChoice] = useState(() => initial.layers[0].id)
   const [frameChoice, setFrameChoice] = useState(0)
-  const layer = Math.min(layerChoice, project.layers.length - 1), frame = Math.min(frameChoice, frameCount(project) - 1)
+  const layer = activeLayerIndex(project.layers, layerChoice), frame = Math.min(frameChoice, frameCount(project) - 1)
+  const selectedLayer = project.layers[layer]
+  const opacityInput = useRef<HTMLInputElement>(null)
+  const [opacityPreview, setOpacityPreview] = useState<{ id: string; value: number }>()
+  const displayProject = opacityPreview?.id === selectedLayer.id ? patchLayer(project, selectedLayer.id, { opacity: opacityPreview.value }) : project
   const [tool, setTool] = useState<Tool>('pen')
   const [primary, setPrimary] = useState(fromHex(swatches[0]))
   const [secondary, setSecondary] = useState(fromHex(swatches[1]))
@@ -62,6 +49,7 @@ export function Editor({ initial, onChange, error }: Props) {
   const [paletteIndex, setPaletteIndex] = useState(0)
   const palette = palettes[paletteIndex] ?? starter
   const [paletteName, setPaletteName] = useState('')
+  const [paletteError, setPaletteError] = useState('')
   const [mirror, setMirror] = useState<'off' | 'horizontal' | 'vertical' | 'both'>('off')
   const [pressure, setPressure] = useState(false)
   const [grid, setGrid] = useState(true)
@@ -69,11 +57,22 @@ export function Editor({ initial, onChange, error }: Props) {
   const [scale, setScale] = useState(4)
   const [exportType, setExportType] = useState('png')
   const [name, setName] = useState(project.name)
-  const [layerName, setLayerName] = useState(project.layers[layer].name)
+  const [layerName, setLayerName] = useState(selectedLayer.name)
 
   useLayoutEffect(() => { onChange(project) }, [project, onChange])
   useEffect(() => { setName(project.name) }, [project.name])
-  useEffect(() => { setLayerName(project.layers[layer].name) }, [layer, project.layers[layer].name])
+  useEffect(() => { setLayerName(selectedLayer.name) }, [selectedLayer.id, selectedLayer.name])
+  useLayoutEffect(() => {
+    const input = opacityInput.current!
+    input.value = String(Math.round(selectedLayer.opacity * 100))
+    const commit = () => {
+      const opacity = Number(input.value) / 100
+      setOpacityPreview(undefined)
+      setTimeline(state => push(state, patchLayer(state.current, selectedLayer.id, { opacity })))
+    }
+    input.addEventListener('change', commit)
+    return () => input.removeEventListener('change', commit)
+  }, [selectedLayer.id, selectedLayer.opacity])
 
   const change = (edit: (item: Project) => Project) => setTimeline(state => push(state, edit(state.current)))
   const doUndo = () => setTimeline(undo)
@@ -96,19 +95,34 @@ export function Editor({ initial, onChange, error }: Props) {
 
   function record(color: number) { setRecent(previous => [color, ...previous.filter(c => c !== color)].slice(0, 8)) }
 
-  function addPalette(next: Palette) {
-    const updated = [...palettes, next]
-    try { writeLocal('palettes', updated); setPalettes(updated); setPaletteIndex(updated.length - 1) }
-    catch { error('This browser could not save your palette.') }
+  function savePalettes(updated: Palette[], index: number) {
+    try { writeLocal('palettes', updated); setPalettes(updated); setPaletteIndex(index); setPaletteName(''); setPaletteError('') }
+    catch { setPaletteError('This browser could not save your palette.') }
   }
 
-  function updateLayer(patch: Partial<Layer>) {
-    change(current => ({ ...current, layers: current.layers.map((item, i) => i === layer ? { ...item, ...patch } : item) }))
+  function addPalette(next: Palette) {
+    const latest = readLocal('palettes', [starter])
+    savePalettes([...latest, next], latest.length)
   }
+
+  function editPalette(name?: string) {
+    const latest = readLocal('palettes', [starter])
+    const index = findPaletteForEdit(palettes, paletteIndex, latest)
+    if (index === -1) {
+      setPalettes(latest)
+      setPaletteIndex(0)
+      setPaletteName('')
+      setPaletteError('Palettes changed in another tab. Select a palette and try again.')
+      return
+    }
+    if (name === undefined) savePalettes(latest.filter((_, i) => i !== index), 0)
+    else savePalettes(latest.map((item, i) => i === index ? { ...item, name } : item), index)
+  }
+
   function addLayer() {
-    const added = newLayer(project.width, project.height, 'Layer ' + (project.layers.length + 1), frameCount(project))
+    const added = newLayer(project.width, project.height, nextLayerName(project.layers), frameCount(project))
     change(current => ({ ...current, layers: [...current.layers, added] }))
-    setLayerChoice(project.layers.length)
+    setLayerChoice(added.id)
   }
   function orderLayer(offset: number) {
     const next = layer + offset
@@ -118,7 +132,7 @@ export function Editor({ initial, onChange, error }: Props) {
       ;[layers[layer], layers[next]] = [layers[next], layers[layer]]
       return { ...current, layers }
     })
-    setLayerChoice(next)
+    setLayerChoice(selectedLayer.id)
   }
   function editFrame(action: Parameters<typeof frameEdit>[2]) {
     change(current => frameEdit(current, frame, action))
@@ -153,10 +167,14 @@ export function Editor({ initial, onChange, error }: Props) {
         <h2>Tools</h2>
         {tools.map(item => <button key={item.id} aria-pressed={tool === item.id} onClick={() => setTool(item.id)}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}
       </aside>
-      <Surface project={project} layer={layer} frame={frame} tool={tool} color={useSecondary ? secondary : primary} secondary={useSecondary ? primary : secondary}
+      <Surface project={displayProject} layer={layer} frame={frame} tool={tool} color={useSecondary ? secondary : primary} secondary={useSecondary ? primary : secondary}
         mirror={mirror} grid={grid} onion={onion} pressure={pressure} undo={doUndo} redo={doRedo}
         commit={pixels => change(current => withCel(current, layer, frame, pixels))}
-        pick={(color, alternate) => { choose(color, alternate ? !useSecondary : useSecondary); record(color) }} drawn={record} />
+        pick={(sample, alternate) => {
+          const color = fromHex(hexColor(sample))
+          choose(color, alternate ? !useSecondary : useSecondary)
+          record(color)
+        }} drawn={record} />
       <aside className="properties panel" aria-label="Editor settings">
         <section>
           <h2>Colors</h2>
@@ -165,42 +183,55 @@ export function Editor({ initial, onChange, error }: Props) {
             <label><input type="color" value={hexColor(secondary)} aria-label="Secondary color" onChange={event => { choose(fromHex(event.target.value), true); setUseSecondary(true) }} /> Secondary</label>
           </div>
           <select aria-label="Drawing color slot" value={useSecondary ? 'secondary' : 'primary'} onChange={event => setUseSecondary(event.target.value === 'secondary')}><option value="primary">Draw with primary</option><option value="secondary">Draw with secondary</option></select>
-          <select aria-label="Palette" value={paletteIndex} onChange={event => setPaletteIndex(Number(event.target.value))}>
+          <select aria-label="Palette" value={paletteIndex} onChange={event => { setPaletteIndex(Number(event.target.value)); setPaletteName('') }}>
             {palettes.map((item, i) => <option key={i} value={i}>{item.name}</option>)}
           </select>
           <div className="swatches">{palette.colors.map((hex, i) => <button key={i} aria-label={'Palette color ' + hex} style={{ backgroundColor: hex }} onClick={() => choose(fromHex(hex))} />)}</div>
           {recent.length > 0 && <><small>Recent colors</small><div className="swatches">{recent.map(color => <button key={color} aria-label={'Recent color ' + hexColor(color)} style={{ backgroundColor: hexColor(color) }} onClick={() => choose(color)} />)}</div></>}
           <details><summary>Manage palettes</summary>
-            <input placeholder="New palette name" aria-label="New palette name" value={paletteName} onChange={event => setPaletteName(event.target.value)} />
+            <input placeholder="Palette name" aria-label="Palette name" value={paletteName} onChange={event => setPaletteName(event.target.value)} />
             <button onClick={() => {
               addPalette({ name: paletteName.trim() || 'My palette', colors: [...new Set([hexColor(primary), hexColor(secondary), ...recent.map(hexColor)])] })
-              setPaletteName('')
             }}>Save current colors</button>
             <label className="file-button">Import palette<input type="file" accept=".gpl,.json" onChange={async event => {
               const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''
               if (!file) return
-              try { addPalette(parsePalette(await file.text())) } catch (err) { error(err instanceof Error ? err.message : 'Could not import palette.') }
+              try { addPalette(parsePalette(await file.text())) }
+              catch (err) { setPaletteError(err instanceof Error ? err.message : 'Could not import palette.') }
             }} /></label>
+            {paletteError && <small role="alert">{paletteError}</small>}
             <button onClick={() => download(new Blob([JSON.stringify(palette)], { type: 'application/json' }), slug(palette.name) + '.json')}>Export palette</button>
+            <button disabled={paletteIndex === 0 || !paletteName.trim()} onClick={() => {
+              editPalette(paletteName.trim())
+            }}>Rename palette</button>
+            <button disabled={paletteIndex === 0} onClick={() => {
+              if (window.confirm('Delete the palette “' + palette.name + '”?')) editPalette()
+            }}>Delete palette</button>
           </details>
         </section>
         <section>
           <div className="section-title"><h2>Layers</h2><button onClick={addLayer} aria-label="Add layer">+</button></div>
           <div className="layer-list">
             {project.layers.map((item, i) => <div className="layer-row" key={item.id}>
-              <button aria-pressed={i === layer} onClick={() => setLayerChoice(i)}>{item.name}</button>
-              <button aria-label={(item.visible ? 'Hide ' : 'Show ') + item.name} onClick={() => change(current => ({ ...current, layers: current.layers.map((other, n) => i === n ? { ...other, visible: !other.visible } : other) }))}>{item.visible ? '◉' : '○'}</button>
+              <button aria-pressed={i === layer} onClick={() => setLayerChoice(item.id)}>{item.name}</button>
+              <button aria-label={(item.visible ? 'Hide ' : 'Show ') + item.name} onClick={() => change(current => patchLayer(current, item.id, { visible: !item.visible }))}>{item.visible ? '◉' : '○'}</button>
             </div>).reverse()}
           </div>
           <input aria-label="Layer name" value={layerName} onChange={event => setLayerName(event.target.value)}
-            onBlur={() => { const next = layerName.trim() || project.layers[layer].name; setLayerName(next); if (next !== project.layers[layer].name) updateLayer({ name: next }) }}
+            onBlur={() => { const name = layerName.trim() || selectedLayer.name; setLayerName(name); if (name !== selectedLayer.name) change(current => patchLayer(current, selectedLayer.id, { name })) }}
             onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-          <label className="range">Opacity <input type="range" min="0" max="100" value={Math.round(project.layers[layer].opacity * 100)} onChange={event => updateLayer({ opacity: Number(event.target.value) / 100 })} /></label>
+          <label className="range">Opacity <input ref={opacityInput} type="range" min="0" max="100" defaultValue={Math.round(selectedLayer.opacity * 100)}
+            onInput={event => {
+              const percent = Number(event.currentTarget.value)
+              setOpacityPreview(percent === Math.round(selectedLayer.opacity * 100) ? undefined : { id: selectedLayer.id, value: percent / 100 })
+            }} /></label>
+          {!selectedLayer.visible && <small>Show this layer to draw on it.</small>}
           <div className="row">
             <button aria-label="Move layer up" disabled={layer === project.layers.length - 1} onClick={() => orderLayer(1)}>↑</button>
             <button aria-label="Move layer down" disabled={layer === 0} onClick={() => orderLayer(-1)}>↓</button>
             <button disabled={project.layers.length === 1} onClick={() => {
-              change(current => ({ ...current, layers: current.layers.filter((_, i) => i !== layer) })); setLayerChoice(Math.max(0, layer - 1))
+              change(current => ({ ...current, layers: current.layers.filter(item => item.id !== selectedLayer.id) }))
+              setLayerChoice(project.layers[layer === 0 ? 1 : layer - 1].id)
             }}>Delete layer</button>
           </div>
         </section>
@@ -227,7 +258,7 @@ export function Editor({ initial, onChange, error }: Props) {
         <div className="section-title"><h2>Frames</h2><label className="toggle"><input type="checkbox" checked={onion} onChange={event => setOnion(event.target.checked)} /> Onion skin</label></div>
         <div className="frames">
           {Array.from({ length: frameCount(project) }, (_, i) => <button className="frame" key={i} aria-label={'Frame ' + (i + 1)} aria-pressed={frame === i} onClick={() => setFrameChoice(i)}>
-            <div className="checker"><PixelCanvas raster={composite(project, i)} /></div>{i + 1}{project.hiddenFrames.includes(i) ? ' · hidden' : ''}
+            <div className="checker"><PixelCanvas raster={composite(displayProject, i)} /></div>{i + 1}{project.hiddenFrames.includes(i) ? ' · hidden' : ''}
           </button>)}
         </div>
         <div className="row frame-actions">
@@ -241,7 +272,7 @@ export function Editor({ initial, onChange, error }: Props) {
           }} /></label>
         </div>
       </div>
-      <AnimationPreview project={project} frame={frame} />
+      <AnimationPreview project={displayProject} frame={frame} />
     </section>
   </main>
 }
