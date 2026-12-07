@@ -32,6 +32,21 @@ describe('canvas touches', () => {
     expect(touches.up(1, left, false, 30)).toBeUndefined()
   })
 
+  it.each([true, false])('cancels a tap with a palm-sized contact (palm first: %s)', palmFirst => {
+    const touches = new CanvasTouches()
+    if (palmFirst) expect(touches.down(3, third, 40, 8, 0)).toBe(false)
+    pair(touches)
+    if (!palmFirst) expect(touches.down(3, third, 40, 8, 20)).toBe(false)
+    expect(touches.up(3, third, false, 30)).toBeUndefined()
+    expect(touches.up(1, left, false, 40)).toBeUndefined()
+    expect(touches.up(2, right, false, 50)).toBeUndefined()
+
+    touches.down(1, left, 8, 8, 60)
+    touches.down(2, right, 8, 8, 70)
+    expect(touches.up(1, left, false, 80)).toBeUndefined()
+    expect(touches.up(2, right, false, 90)).toBe('undo')
+  })
+
   it('rejects a rolling tap where a new finger lands after another has lifted', () => {
     const touches = new CanvasTouches()
     pair(touches)
