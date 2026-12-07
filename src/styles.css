@@ -79,14 +79,14 @@ button.project-open { display: grid; gap: 5px; text-align: left; overflow-wrap: 
 input.project-name { min-width: 0; width: min(60vw, 360px); border-color: transparent; background: transparent; padding-left: 6px; font-size: 1.15rem; font-weight: 730; }
 .workspace {
   display: grid;
-  grid-template-columns: minmax(83px, 112px) minmax(0, 1fr) minmax(175px, 230px);
+  grid-template-columns: minmax(83px, 130px) minmax(0, 1fr) minmax(175px, 230px);
   gap: 8px;
   height: max(345px, calc(100dvh - 275px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
   min-width: 0;
 }
 .workspace aside { overflow: auto; font-size: .85rem; }
-.tools { display: grid; gap: 4px; align-content: start; padding: 7px; }
-.tools button { display: flex; align-items: center; gap: 5px; padding: 5px; text-align: left; line-height: 1.1; }
+.tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; padding: 7px; }
+.tools button { display: flex; align-items: center; gap: 5px; padding: 5px; text-align: left; line-height: 1.1; overflow-wrap: anywhere; }
 .tools span { font-size: 1.1rem; width: 1em; flex-shrink: 0; }
 .properties { padding: 8px; }
 .properties section { display: grid; gap: 6px; padding: 0 0 9px; }
@@ -147,6 +147,16 @@ dialog li + li { margin-top: 6px; }
 dialog .dialog-error { padding: 8px 10px; border-radius: 8px; background: #f9e4de; color: #6a2924; }
 dialog .dialog-confirm { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: #f6ecd7; color: var(--ink); }
 dialog .dialog-confirm p { color: inherit; }
+
+@media (pointer: coarse) {
+  button, select, input:not([type=checkbox], [type=file]), .file-button, .toggle, summary {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .swatches { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+  .swatches button { min-height: 44px; }
+  summary { align-content: center; }
+}
 
 @media (max-width: 630px) {
   .workspace { height: auto; grid-template-columns: minmax(78px, 100px) minmax(0, 1fr); }

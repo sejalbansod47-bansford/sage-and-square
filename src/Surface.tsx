@@ -1,11 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { clamp, composite, contains, inside, moveSelection, paint, rectBetween, type Point, type Project, type Raster, type Rect, type Tool } from './art'
 import { drawRaster } from './formats'
+import { CanvasTouches } from './touches'
 
 type View = { zoom: number; x: number; y: number }
 type Stroke = { id: number; start: Point; last: Point; base: Uint32Array; pixels: Uint32Array; color: number; rect?: Rect }
-type Contact = { start: Point; current: Point }
-type Gesture = { start: number; peak: number; moved: boolean; contacts: Map<number, Contact> }
 type Props = {
   project: Project; layer: number; frame: number; tool: Tool; color: number; secondary: number
   mirror: Parameters<typeof paint>[7]; pressure: boolean; grid: boolean; onion: boolean
@@ -19,11 +18,6 @@ export function PixelCanvas({ className, raster }: { className?: string; raster:
   return <canvas className={className} ref={canvas} aria-hidden="true" />
 }
 
-function metrics(contacts: Map<number, Contact>) {
-  const [a, b] = [...contacts.values()].map(item => item.current)
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(b.x - a.x, b.y - a.y) }
-}
-
 const fit: View = { zoom: 1, x: 0, y: 0 }
 
 export function Surface(props: Props) {
@@ -33,7 +27,8 @@ export function Surface(props: Props) {
   const viewport = useRef<HTMLDivElement>(null)
   const scene = useRef<HTMLDivElement>(null)
   const stroke = useRef<Stroke | null>(null)
-  const gesture = useRef<Gesture | null>(null)
+  const pen = useRef<number | null>(null)
+  const [touches] = useState(() => new CanvasTouches())
   const transform = useRef<View>(fit)
   const [view, setView] = useState<View>(fit)
   const [size, setSize] = useState({ width: 0, height: 0 })
@@ -103,19 +98,22 @@ export function Surface(props: Props) {
   function down(event: PointerEvent<HTMLDivElement>) {
     const { pointerId, pointerType, clientX, clientY } = event
     if (pointerType === 'touch') {
-      if (stroke.current) return
-      const p = { x: clientX, y: clientY }
-      const active = gesture.current ??= { start: performance.now(), peak: 0, moved: false, contacts: new Map() }
-      active.contacts.set(pointerId, { start: p, current: p })
-      active.peak = Math.max(active.peak, active.contacts.size)
-      setHover(undefined)
-      event.currentTarget.setPointerCapture(pointerId)
+      if (!stroke.current && pen.current === null
+        && touches.down(pointerId, { x: clientX, y: clientY }, event.width, event.height, performance.now())) {
+        setHover(undefined)
+        event.currentTarget.setPointerCapture(pointerId)
+      }
       return
     }
-    if (stroke.current || !(event.button === 0 || event.button === 2)) return
+    if (stroke.current || pen.current !== null || !(event.button === 0 || event.button === 2)) return
+    if (pointerType === 'pen') {
+      pen.current = pointerId
+      touches.reset()
+      event.currentTarget.setPointerCapture(pointerId)
+    }
     const start = position(clientX, clientY, false)
     if (!inside(start, width, height)) return
-    gesture.current = null
+    touches.reset()
     event.preventDefault()
     const isRight = event.button === 2, used = isRight ? secondary : color
     if (tool === 'eyedropper') {
@@ -134,20 +132,16 @@ export function Surface(props: Props) {
     }
     const rect = selection && contains(selection, start) && project.layers[layer].visible ? selection : undefined
     const current = stroke.current = { id: pointerId, start, last: start, base, pixels: base.slice(), rect, color: used }
-    event.currentTarget.setPointerCapture(pointerId)
+    if (pointerType !== 'pen') event.currentTarget.setPointerCapture(pointerId)
     updateStroke(event, current)
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
     const { pointerId, clientX, clientY, pointerType } = event
     if (pointerType === 'touch') {
-      const active = gesture.current, contact = active?.contacts.get(pointerId)
-      if (!active || !contact) return
-      const previous = active.contacts.size === 2 && active.peak === 2 ? metrics(active.contacts) : null
-      contact.current = { x: clientX, y: clientY }
-      if (Math.hypot(clientX - contact.start.x, clientY - contact.start.y) > 8) active.moved = true
-      if (previous && active.moved) {
-        const next = metrics(active.contacts), bounds = viewport.current!.getBoundingClientRect()
+      const change = touches.move(pointerId, { x: clientX, y: clientY })
+      if (change) {
+        const { previous, next } = change, bounds = viewport.current!.getBoundingClientRect()
         zoomAt(next.distance / Math.max(previous.distance, 1), previous.x - bounds.left, previous.y - bounds.top, next.x - previous.x, next.y - previous.y)
       }
       return
@@ -159,18 +153,9 @@ export function Surface(props: Props) {
 
   function end(event: PointerEvent<HTMLDivElement>, cancelled = false) {
     const { pointerId } = event
-    const active = gesture.current, contact = active?.contacts.get(pointerId)
-    if (active && contact) {
-      if (Math.hypot(event.clientX - contact.start.x, event.clientY - contact.start.y) > 8 || cancelled) active.moved = true
-      active.contacts.delete(pointerId)
-      if (!active.contacts.size) {
-        gesture.current = null
-        if (!active.moved && performance.now() - active.start < 350) {
-          if (active.peak === 2) props.undo()
-          if (active.peak === 3) props.redo()
-        }
-      }
-    }
+    if (pen.current === pointerId) pen.current = null
+    const action = touches.up(pointerId, { x: event.clientX, y: event.clientY }, cancelled, performance.now())
+    if (action) props[action]()
     const current = stroke.current
     if (current?.id !== pointerId) return
     if (!cancelled) {
