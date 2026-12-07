@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { clamp, composite, frameCount, frameEdit, fromHex, hexColor, history, newLayer, playbackFrames, push, redo, rgba, undo, withCel, type Layer, type Project, type Tool } from './art'
 import { bytesFromData, download, exportGIF, exportPiskel, exportPNG, exportSheet, slug } from './formats'
 import { readLocal, writeLocal } from './storage'
@@ -31,18 +31,29 @@ function parsePalette(text: string): Palette {
   throw new Error('Import a .gpl palette or a JSON list of hex colors.')
 }
 
-function AnimationPreview({ project, frame }: { project: Project; frame: number }) {
+export function fpsFromInput(input: string, fallback: number) {
+  const value = Number(input)
+  return input.trim() && Number.isFinite(value) ? clamp(Math.round(value), 1, 60) : fallback
+}
+
+function AnimationPreview({ project, frame, fps }: { project: Project; frame: number; fps: number }) {
   const [playing, setPlaying] = useState(true)
   const [index, setIndex] = useState(0)
+  const [pausedFrame, setPausedFrame] = useState(frame)
   const frames = playbackFrames(project)
+  const playingFrame = frames[index % frames.length]
+  useEffect(() => { setPausedFrame(frame) }, [frame])
   useEffect(() => {
     if (!playing || frames.length < 2) return
-    const timer = setInterval(() => setIndex(i => (i + 1) % frames.length), 1000 / project.fps)
+    const timer = setInterval(() => setIndex(i => (i + 1) % frames.length), 1000 / fps)
     return () => clearInterval(timer)
-  }, [playing, frames.length, project.fps])
+  }, [playing, frames.length, fps])
   return <div className="preview-panel">
-    <div className="section-title"><h2>Preview</h2><button onClick={() => setPlaying(!playing)}>{playing ? 'Pause' : 'Play'}</button></div>
-    <div className="preview-image checker"><PixelCanvas raster={composite(project, playing ? frames[index % frames.length] : frame)} /></div>
+    <div className="section-title"><h2>Preview</h2><button onClick={() => {
+      if (playing) setPausedFrame(playingFrame)
+      setPlaying(!playing)
+    }}>{playing ? 'Pause' : 'Play'}</button></div>
+    <div className="preview-image checker"><PixelCanvas raster={composite(project, playing ? playingFrame : Math.min(pausedFrame, frameCount(project) - 1))} /></div>
   </div>
 }
 
@@ -53,6 +64,7 @@ export function Editor({ initial, onChange, error }: Props) {
   const [layerChoice, setLayerChoice] = useState(0)
   const [frameChoice, setFrameChoice] = useState(0)
   const layer = Math.min(layerChoice, project.layers.length - 1), frame = Math.min(frameChoice, frameCount(project) - 1)
+  const selectedFrame = useRef<HTMLButtonElement>(null)
   const [tool, setTool] = useState<Tool>('pen')
   const [primary, setPrimary] = useState(fromHex(swatches[0]))
   const [secondary, setSecondary] = useState(fromHex(swatches[1]))
@@ -68,10 +80,19 @@ export function Editor({ initial, onChange, error }: Props) {
   const [onion, setOnion] = useState(false)
   const [scale, setScale] = useState(4)
   const [exportType, setExportType] = useState('png')
+  const [fpsInput, setFpsInput] = useState<string>()
+  const fps = fpsFromInput(fpsInput ?? '', project.fps)
   const [name, setName] = useState(project.name)
   const [layerName, setLayerName] = useState(project.layers[layer].name)
 
   useLayoutEffect(() => { onChange(project) }, [project, onChange])
+  useLayoutEffect(() => {
+    const button = selectedFrame.current, list = button?.parentElement
+    if (!button || !list) return
+    const item = button.getBoundingClientRect(), strip = list.getBoundingClientRect()
+    if (item.left < strip.left) list.scrollLeft += Math.floor(item.left - strip.left)
+    if (item.right > strip.right) list.scrollLeft += Math.ceil(item.right - strip.right)
+  }, [frame])
   useEffect(() => { setName(project.name) }, [project.name])
   useEffect(() => { setLayerName(project.layers[layer].name) }, [layer, project.layers[layer].name])
 
@@ -226,7 +247,7 @@ export function Editor({ initial, onChange, error }: Props) {
       <div className="frame-editor">
         <div className="section-title"><h2>Frames</h2><label className="toggle"><input type="checkbox" checked={onion} onChange={event => setOnion(event.target.checked)} /> Onion skin</label></div>
         <div className="frames">
-          {Array.from({ length: frameCount(project) }, (_, i) => <button className="frame" key={i} aria-label={'Frame ' + (i + 1)} aria-pressed={frame === i} onClick={() => setFrameChoice(i)}>
+          {Array.from({ length: frameCount(project) }, (_, i) => <button className="frame" key={i} ref={frame === i ? selectedFrame : undefined} aria-label={'Frame ' + (i + 1)} aria-pressed={frame === i} onClick={() => setFrameChoice(i)}>
             <div className="checker"><PixelCanvas raster={composite(project, i)} /></div>{i + 1}{project.hiddenFrames.includes(i) ? ' · hidden' : ''}
           </button>)}
         </div>
@@ -235,13 +256,13 @@ export function Editor({ initial, onChange, error }: Props) {
           <button aria-label="Move frame left" disabled={frame === 0} onClick={() => editFrame('left')}>←</button>
           <button aria-label="Move frame right" disabled={frame === frameCount(project) - 1} onClick={() => editFrame('right')}>→</button>
           <button aria-label="Delete frame" disabled={frameCount(project) === 1} onClick={() => editFrame('delete')}>Delete</button>
-          <label>FPS <input type="number" min="1" max="60" value={project.fps} onChange={event => {
-            const fps = clamp(Number(event.target.value) || 1, 1, 60)
+          <label>FPS <input type="number" min="1" max="60" value={fpsInput ?? project.fps} onChange={event => setFpsInput(event.target.value)} onBlur={() => {
+            setFpsInput(undefined)
             if (fps !== project.fps) change(current => ({ ...current, fps }))
-          }} /></label>
+          }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
         </div>
       </div>
-      <AnimationPreview project={project} frame={frame} />
+      <AnimationPreview project={project} frame={frame} fps={fps} />
     </section>
   </main>
 }
