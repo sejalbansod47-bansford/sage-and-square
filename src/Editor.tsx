@@ -39,8 +39,8 @@ export function fpsFromInput(input: string, fallback: number) {
 type EditorTimeline = History<Project> & { fpsEntry?: { input: string; base: History<Project> } }
 
 export function editFps(state: EditorTimeline, input: string): EditorTimeline {
-  const fps = fpsFromInput(input, state.current.fps)
   const base = state.fpsEntry?.base ?? state
+  const fps = fpsFromInput(input, base.current.fps)
   const next = fps === base.current.fps ? base : push(base, state.current.fps === fps ? state.current : { ...base.current, fps })
   return { ...next, fpsEntry: { input, base } }
 }

@@ -43,3 +43,12 @@ it('preserves undo and redo history when the FPS is retyped without changing it'
   expect(final.past).toBe(base.past)
   expect(redo(final).current).toBe(future)
 })
+
+it('restores the starting FPS when an unfinished entry is cleared', () => {
+  const project = newProject('Animation')
+  const base = history(project)
+  const cleared = editFps(editFps(base, '4'), '')
+  expect(cleared.fpsEntry?.input).toBe('')
+  expect(cleared.current).toBe(project)
+  expect(cleared.past).toBe(base.past)
+})
