@@ -130,6 +130,9 @@ it.each([
   'https://github.com/example/art-studio',
   'https://www.github.com/example/art-studio/',
   ' https://github.com/example/art-studio.git/ ',
+  'https://github.com/example/art-studio?tab=readme-ov-file',
+  'https://github.com/example/art-studio#readme',
+  'https://www.github.com/example/art-studio.git/?tab=readme-ov-file#readme',
   'example/art-studio',
 ])('uses the owner and name in %s instead of the Advanced owner', async repo => {
   const request = vi.fn(async () => json({ permissions: { push: true } }))
@@ -141,6 +144,8 @@ it.each([
 it.each([
   'https://github.com.example.net/example/art-studio',
   'https://github.com/example/art-studio/tree/main',
+  'https://github.com.example.net/example/art-studio?tab=readme-ov-file',
+  'https://github.com/example/art-studio/tree/main#readme',
   'https://github.com/example/../art-studio',
   'example/.git',
 ])('rejects %s without contacting GitHub', async repo => {

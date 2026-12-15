@@ -6,7 +6,7 @@ export type GalleryItem = { id: string; revision: string; name: string; width?: 
 export const repoKey = ({ owner, repo }: GitHubSettings) => (owner + '/' + repo).toLowerCase()
 
 export function parseGitHubRepo(input: string) {
-  const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z\d-]+)\/([a-z\d_.-]+)\/?$/i.exec(input.trim())
+  const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z\d-]+)\/([a-z\d_.-]+)\/?(?:[?#].*)?$/i.exec(input.trim())
   if (!match) return
   const [, owner, name] = match
   const repo = name.replace(/\.git$/i, '')
