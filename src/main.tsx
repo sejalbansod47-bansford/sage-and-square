@@ -294,6 +294,7 @@ function App() {
         <section className="github-step" aria-labelledby="github-step-token">
           <h3 id="github-step-token">2. Get an access token</h3>
           <a className="github-action" href={authLinks.createToken} target="_blank" rel="noreferrer">Get token on GitHub <span aria-hidden="true">↗</span></a>
+          <p>The button opens the token form directly with some fields filled in. To find it yourself on GitHub: profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
           <p>Choose <strong>Only select repositories</strong>, select <strong>{authRepo.trim() || 'your art repository'}</strong>, and confirm <strong>Contents: Read and write</strong>. Select <strong>Generate token</strong> and copy it.</p>
         </section>
         <section className="github-step" aria-labelledby="github-step-link">
