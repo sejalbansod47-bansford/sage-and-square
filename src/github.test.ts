@@ -126,6 +126,35 @@ it('detects the owner for personal art and verifies access with the same token',
   expect(request.mock.calls.map(([url]) => url)).toEqual(['https://api.github.com/user', target])
 })
 
+it.each([
+  'https://github.com/example/art-studio',
+  'https://www.github.com/example/art-studio/',
+  ' https://github.com/example/art-studio.git/ ',
+  'https://github.com/example/art-studio?tab=readme-ov-file',
+  'https://github.com/example/art-studio#readme',
+  'https://www.github.com/example/art-studio.git/?tab=readme-ov-file#readme',
+  'example/art-studio',
+])('uses the owner and name in %s instead of the Advanced owner', async repo => {
+  const request = vi.fn(async () => json({ permissions: { push: true } }))
+  vi.stubGlobal('fetch', request)
+  await expect(resolveGitHubLink({ ...settings, owner: 'old-org', repo })).resolves.toEqual(settings)
+  expect(request).toHaveBeenCalledExactlyOnceWith(target, expect.any(Object))
+})
+
+it.each([
+  'https://github.com.example.net/example/art-studio',
+  'https://github.com/example/art-studio/tree/main',
+  'https://github.com.example.net/example/art-studio?tab=readme-ov-file',
+  'https://github.com/example/art-studio/tree/main#readme',
+  'https://github.com/example/../art-studio',
+  'example/.git',
+])('rejects %s without contacting GitHub', async repo => {
+  const request = vi.fn()
+  vi.stubGlobal('fetch', request)
+  await expect(resolveGitHubLink({ ...settings, repo })).rejects.toThrow(/the URL of the repository’s main page/)
+  expect(request).not.toHaveBeenCalled()
+})
+
 it('uses an explicit organization owner without querying the personal account', async () => {
   const request = vi.fn(async () => json({ message: 'Not Found' }, 404))
   vi.stubGlobal('fetch', request)
