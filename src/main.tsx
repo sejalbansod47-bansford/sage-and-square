@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { newProject, type Project } from './art'
 import { Editor } from './Editor'
 import { importPiskel } from './formats'
-import { gitHubSetupLinks, listArt, openArt, pushArt, repoKey, resolveGitHubLink, type GalleryItem, type GitHubSettings } from './github'
+import { gitHubSetupLinks, listArt, openArt, parseGitHubRepo, pushArt, repoKey, resolveGitHubLink, type GalleryItem, type GitHubSettings } from './github'
 import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
 import './styles.css'
 
@@ -36,7 +36,9 @@ function App() {
   const [authRepo, setAuthRepo] = useState('sage-art')
   const [authOwner, setAuthOwner] = useState('')
   const [authToken, setAuthToken] = useState('')
-  const authLinks = gitHubSetupLinks(authRepo.trim(), authOwner.trim())
+  const repoFromInput = parseGitHubRepo(authRepo)
+  const authRepoName = repoFromInput?.repo ?? authRepo.trim()
+  const authLinks = gitHubSetupLinks(authRepoName, repoFromInput?.owner ?? authOwner.trim())
   const [pendingLink, setPendingLink] = useState<GitHubSettings | null>(null)
   const createDialog = useRef<HTMLDialogElement>(null)
   const authDialog = useRef<HTMLDialogElement>(null)
@@ -289,22 +291,22 @@ function App() {
           <h3 id="github-step-repo">1. Create an art repository</h3>
           <label>Art repository<input name="repo" value={authRepo} onChange={event => setAuthRepo(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} required /></label>
           <a className="github-action" href={authLinks.createRepo} target="_blank" rel="noreferrer">Create art repo on GitHub <span aria-hidden="true">↗</span></a>
-          <p>On GitHub, keep it private and tick <strong>Add a README</strong>. Already have an art repository? Enter its name and skip to step 2.</p>
+          <p>On GitHub, keep it private and tick <strong>Add a README</strong>. Already have one? Enter its name, <strong>owner/repo</strong>, or GitHub URL and skip to step 2.</p>
         </section>
         <section className="github-step" aria-labelledby="github-step-token">
           <h3 id="github-step-token">2. Get an access token</h3>
           <a className="github-action" href={authLinks.createToken} target="_blank" rel="noreferrer">Get token on GitHub <span aria-hidden="true">↗</span></a>
           <p>The button opens the token form directly with some fields filled in. To find it yourself on GitHub: profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
-          <p>Choose <strong>Only select repositories</strong>, select <strong>{authRepo.trim() || 'your art repository'}</strong>, and confirm <strong>Contents: Read and write</strong>. Select <strong>Generate token</strong> and copy it.</p>
+          <p>Choose <strong>Only select repositories</strong>, select <strong>{authRepoName || 'your art repository'}</strong>, and confirm <strong>Contents: Read and write</strong>. Select <strong>Generate token</strong> and copy it.</p>
         </section>
         <section className="github-step" aria-labelledby="github-step-link">
           <h3 id="github-step-link">3. Paste the token and save</h3>
           <label>Fine-grained token<input name="token" type="password" value={authToken} onChange={event => setAuthToken(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={savingSettings} required /></label>
-          <p>We detect your GitHub username when you save. The token stays in this browser and is sent only to GitHub.</p>
+          <p>If no owner is entered, we detect your GitHub username when you save. The token stays in this browser and is sent only to GitHub.</p>
           <details ref={authAdvanced}>
             <summary>Advanced options</summary>
-            <label>GitHub owner (optional)<input name="owner" value={authOwner} onChange={event => setAuthOwner(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} /></label>
-            <p>Enter the organization name if it owns the repository. Clear this field to use the GitHub username from your token.</p>
+            <label>GitHub owner (optional)<input name="owner" value={repoFromInput?.owner ?? authOwner} onChange={event => setAuthOwner(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings || Boolean(repoFromInput)} /></label>
+            <p>{repoFromInput ? 'The owner comes from the Art repository field above.' : 'Enter the organization name if it owns the repository. Clear this field to use the GitHub username from your token.'}</p>
           </details>
         </section>
         {authError && <p className="dialog-error" role="alert">{authError}</p>}

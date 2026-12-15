@@ -5,6 +5,14 @@ export type GitHubSettings = { owner: string; repo: string; token: string }
 export type GalleryItem = { id: string; revision: string; name: string; width?: number; height?: number; thumbnail: string }
 export const repoKey = ({ owner, repo }: GitHubSettings) => (owner + '/' + repo).toLowerCase()
 
+export function parseGitHubRepo(input: string) {
+  const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z\d-]+)\/([a-z\d_.-]+)\/?$/i.exec(input.trim())
+  if (!match) return
+  const [, owner, name] = match
+  const repo = name.replace(/\.git$/i, '')
+  if (repo && repo !== '.' && repo !== '..') return { owner, repo }
+}
+
 export function gitHubSetupLinks(repo: string, owner: string) {
   const repoParams = new URLSearchParams({ name: repo, visibility: 'private', description: 'Pixel art from Sage & Square' })
   const tokenParams = new URLSearchParams({
@@ -122,6 +130,11 @@ export async function verifyLink(settings: GitHubSettings, signal?: AbortSignal)
 }
 
 export async function resolveGitHubLink(settings: GitHubSettings): Promise<GitHubSettings> {
+  const parsed = parseGitHubRepo(settings.repo)
+  if (parsed) settings = { ...settings, ...parsed }
+  else if (settings.repo.includes('/')) {
+    throw new Error('Enter a GitHub repository name, owner/repo, or the URL of the repository’s main page.')
+  }
   validateSettings(settings, true)
   let owner = settings.owner
   if (!owner) {
