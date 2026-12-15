@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { newProject } from './art'
-import { listArt, openArt, pushArt, validateSettings, verifyLink } from './github'
+import { gitHubSetupLinks, listArt, openArt, pushArt, resolveGitHubLink, validateSettings, verifyLink } from './github'
 
 vi.mock('./formats', () => ({
   exportPNG: () => 'data:image/png;base64,UE5H',
@@ -100,6 +100,53 @@ it('verifies GitHub link and reports friendly errors for 401, 403, read-only, 40
 
   vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
   await expect(verifyLink(settings)).rejects.toThrow(/Could not reach GitHub/i)
+})
+
+it('prefills GitHub setup URLs without selecting a repository or broadening token access', () => {
+  const { createRepo, createToken } = gitHubSetupLinks('sage-art', 'example-org')
+  const repo = new URL(createRepo), token = new URL(createToken)
+  expect(repo.origin + repo.pathname).toBe('https://github.com/new')
+  expect(Object.fromEntries(repo.searchParams)).toEqual({ name: 'sage-art', visibility: 'private', description: 'Pixel art from Sage & Square' })
+  expect(token.origin + token.pathname).toBe('https://github.com/settings/personal-access-tokens/new')
+  expect(Object.fromEntries(token.searchParams)).toEqual({
+    name: 'Sage & Square art', description: 'Save pixel art from Sage & Square', expires_in: '90', contents: 'write', target_name: 'example-org',
+  })
+  expect(new URL(gitHubSetupLinks('sage-art', '').createToken).searchParams.has('target_name')).toBe(false)
+})
+
+it('detects the owner for personal art and verifies access with the same token', async () => {
+  const request = vi.fn(async (url: string, init: RequestInit) => {
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer ' + settings.token })
+    if (url === 'https://api.github.com/user') return json({ login: 'example' })
+    if (url === target) return json({ permissions: { push: true } })
+    throw new Error('Unexpected request: ' + url)
+  })
+  vi.stubGlobal('fetch', request)
+  await expect(resolveGitHubLink({ ...settings, owner: '' })).resolves.toEqual(settings)
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['https://api.github.com/user', target])
+})
+
+it('uses an explicit organization owner without querying the personal account', async () => {
+  const request = vi.fn(async () => json({ message: 'Not Found' }, 404))
+  vi.stubGlobal('fetch', request)
+  await expect(resolveGitHubLink({ ...settings, owner: 'example-org' })).rejects.toThrow(/not found on GitHub \(404\)/i)
+  expect(request).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/example-org/art-studio', expect.any(Object))
+})
+
+it('detects the personal account after the prior organization owner is cleared', async () => {
+  const request = vi.fn(async (url: string) => {
+    if (url.endsWith('/user')) return json({ login: 'personal' })
+    return json({ permissions: { push: true } })
+  })
+  vi.stubGlobal('fetch', request)
+  const previous = await resolveGitHubLink({ ...settings, owner: 'example-org' })
+  const next = await resolveGitHubLink({ ...previous, owner: '', repo: 'personal-art' })
+  expect(next).toMatchObject({ owner: 'personal', repo: 'personal-art' })
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    'https://api.github.com/repos/example-org/art-studio',
+    'https://api.github.com/user',
+    'https://api.github.com/repos/personal/personal-art',
+  ])
 })
 
 it('falls back to a default name when a project.json file is corrupt instead of breaking the gallery', async () => {

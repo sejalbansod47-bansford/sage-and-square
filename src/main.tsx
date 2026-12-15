@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { newProject, type Project } from './art'
 import { Editor } from './Editor'
 import { importPiskel } from './formats'
-import { listArt, openArt, pushArt, repoKey, validateSettings, verifyLink, type GalleryItem, type GitHubSettings } from './github'
+import { gitHubSetupLinks, listArt, openArt, pushArt, repoKey, resolveGitHubLink, type GalleryItem, type GitHubSettings } from './github'
 import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
 import './styles.css'
 
@@ -33,10 +33,14 @@ function App() {
   const [opening, setOpening] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
   const [authError, setAuthError] = useState('')
-  const [authKey, setAuthKey] = useState(0)
+  const [authRepo, setAuthRepo] = useState('sage-art')
+  const [authOwner, setAuthOwner] = useState('')
+  const [authToken, setAuthToken] = useState('')
+  const authLinks = gitHubSetupLinks(authRepo.trim(), authOwner.trim())
   const [pendingLink, setPendingLink] = useState<GitHubSettings | null>(null)
   const createDialog = useRef<HTMLDialogElement>(null)
   const authDialog = useRef<HTMLDialogElement>(null)
+  const authAdvanced = useRef<HTMLDetailsElement>(null)
   const aboutDialog = useRef<HTMLDialogElement>(null)
   const discardDialog = useRef<HTMLDialogElement>(null)
   const project = workspace?.current
@@ -138,7 +142,10 @@ function App() {
   function openAuthDialog() {
     setAuthError('')
     setPendingLink(null)
-    setAuthKey(count => count + 1)
+    setAuthRepo(settings.repo || 'sage-art')
+    setAuthOwner(settings.owner)
+    setAuthToken(settings.token)
+    if (authAdvanced.current) authAdvanced.current.open = Boolean(settings.owner)
     authDialog.current!.showModal()
   }
 
@@ -150,15 +157,12 @@ function App() {
 
   async function link(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const values = new FormData(event.currentTarget)
-    const next = Object.fromEntries(['owner', 'repo', 'token'].map(key => [key, String(values.get(key)).trim()])) as GitHubSettings
     setAuthError('')
     setPendingLink(null)
-    try { validateSettings(next) }
-    catch (error) { setAuthError((error as Error).message); return }
     setSavingSettings(true)
+    let next: GitHubSettings
     try {
-      await verifyLink(next)
+      next = await resolveGitHubLink({ owner: authOwner.trim(), repo: authRepo.trim(), token: authToken.trim() })
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Could not verify the GitHub repository.')
       setSavingSettings(false)
@@ -277,13 +281,31 @@ function App() {
         <div className="row"><button className="primary" type="submit">Create canvas</button><button type="button" onClick={() => createDialog.current!.close()}>Cancel</button></div>
       </form>
     </dialog>
-    <dialog ref={authDialog} aria-labelledby="github-heading" onCancel={event => { if (savingSettings) event.preventDefault(); else { setAuthError(''); setPendingLink(null) } }}>
-      <form key={authKey} onSubmit={link} onInput={() => { if (pendingLink) setPendingLink(null) }} autoComplete="off">
+    <dialog className="github-dialog" ref={authDialog} aria-labelledby="github-heading" onCancel={event => { if (savingSettings) event.preventDefault(); else { setAuthError(''); setPendingLink(null) } }}>
+      <form onSubmit={link} onInput={() => { if (pendingLink) setPendingLink(null) }} autoComplete="off">
         <h2 id="github-heading">Link your GitHub art repository</h2>
-        <p>Create a separate GitHub repository, then create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for just that repository with Contents: Read and write. Use a private repository if you don't want your art to be public.</p>
-        <label>GitHub owner<input name="owner" defaultValue={settings.owner} required /></label>
-        <label>Art repository<input name="repo" defaultValue={settings.repo} required /></label>
-        <label>Fine-grained token<input name="token" type="password" defaultValue={settings.token} required /></label>
+        <p>GitHub stores your finished art. A fine-grained token lets Sage &amp; Square read and save it in just the repository you choose.</p>
+        <section className="github-step" aria-labelledby="github-step-repo">
+          <h3 id="github-step-repo">1. Create an art repository</h3>
+          <label>Art repository<input name="repo" value={authRepo} onChange={event => setAuthRepo(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} required /></label>
+          <a className="github-action" href={authLinks.createRepo} target="_blank" rel="noreferrer">Create art repo on GitHub <span aria-hidden="true">↗</span></a>
+          <p>On GitHub, keep it private and tick <strong>Add a README</strong>. Already have an art repository? Enter its name and skip to step 2.</p>
+        </section>
+        <section className="github-step" aria-labelledby="github-step-token">
+          <h3 id="github-step-token">2. Get an access token</h3>
+          <a className="github-action" href={authLinks.createToken} target="_blank" rel="noreferrer">Get token on GitHub <span aria-hidden="true">↗</span></a>
+          <p>Choose <strong>Only select repositories</strong>, select <strong>{authRepo.trim() || 'your art repository'}</strong>, and confirm <strong>Contents: Read and write</strong>. Select <strong>Generate token</strong> and copy it.</p>
+        </section>
+        <section className="github-step" aria-labelledby="github-step-link">
+          <h3 id="github-step-link">3. Paste the token and save</h3>
+          <label>Fine-grained token<input name="token" type="password" value={authToken} onChange={event => setAuthToken(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={savingSettings} required /></label>
+          <p>We detect your GitHub username when you save. The token stays in this browser and is sent only to GitHub.</p>
+          <details ref={authAdvanced}>
+            <summary>Advanced options</summary>
+            <label>GitHub owner (optional)<input name="owner" value={authOwner} onChange={event => setAuthOwner(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} /></label>
+            <p>Enter the organization name if it owns the repository. Clear this field to use the GitHub username from your token.</p>
+          </details>
+        </section>
         {authError && <p className="dialog-error" role="alert">{authError}</p>}
         {pendingLink ? <div className="dialog-confirm" role="alert">
           <p>{pendingLink.token ? 'This drawing has not been pushed. Switching repositories will discard the draft on this iPad.' : 'This drawing has not been pushed. Unlinking GitHub will discard the draft on this iPad.'}</p>
@@ -292,7 +314,6 @@ function App() {
             <button type="button" disabled={savingSettings} onClick={() => setPendingLink(null)}>Keep drawing</button>
           </div>
         </div> : <>
-          <p>GitHub stores your saved drawings. This browser keeps your link settings and just one unpushed draft so you can resume after a reload.</p>
           <div className="row">
             <button type="submit" className="primary" disabled={savingSettings}>{savingSettings ? 'Checking…' : 'Save link'}</button><button type="button" disabled={savingSettings} onClick={closeAuthDialog}>Cancel</button>
             {linked && <button type="button" disabled={savingSettings} onClick={requestUnlink}>Unlink</button>}

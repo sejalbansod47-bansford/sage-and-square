@@ -5,16 +5,35 @@ export type GitHubSettings = { owner: string; repo: string; token: string }
 export type GalleryItem = { id: string; revision: string; name: string; width?: number; height?: number; thumbnail: string }
 export const repoKey = ({ owner, repo }: GitHubSettings) => (owner + '/' + repo).toLowerCase()
 
-export function validateSettings({ owner, repo, token }: GitHubSettings) {
-  if (owner.includes('/') || repo.includes('/')) {
-    throw new Error('Enter just the GitHub owner and repository name, not a URL or owner/repo.')
+export function gitHubSetupLinks(repo: string, owner: string) {
+  const repoParams = new URLSearchParams({ name: repo, visibility: 'private', description: 'Pixel art from Sage & Square' })
+  const tokenParams = new URLSearchParams({
+    name: 'Sage & Square art',
+    description: 'Save pixel art from Sage & Square',
+    expires_in: '90',
+    contents: 'write',
+  })
+  if (/^[a-z\d-]+$/i.test(owner)) tokenParams.set('target_name', owner)
+  return {
+    createRepo: 'https://github.com/new?' + repoParams,
+    createToken: 'https://github.com/settings/personal-access-tokens/new?' + tokenParams,
   }
-  if (!/^[a-z\d-]+$/i.test(owner) || !/^[a-z\d_.-]+$/i.test(repo) || repo === '.' || repo === '..' || !token) {
-    throw new Error('Enter a GitHub owner, repository and fine-grained token.')
-  }
+}
+
+function validateToken(token: string) {
   if (!/^[\x21-\x7e]+$/.test(token)) {
     throw new Error('Enter a valid fine-grained token with no spaces or line breaks.')
   }
+}
+
+export function validateSettings({ owner, repo, token }: GitHubSettings, detectOwner = false) {
+  if (owner.includes('/') || repo.includes('/')) {
+    throw new Error('Enter just the GitHub owner and repository name, not a URL or owner/repo.')
+  }
+  if ((!/^[a-z\d-]+$/i.test(owner) && !(detectOwner && !owner)) || !/^[a-z\d_.-]+$/i.test(repo) || repo === '.' || repo === '..' || !token) {
+    throw new Error('Enter a GitHub owner, repository and fine-grained token.')
+  }
+  validateToken(token)
 }
 
 function base64(bytes: Uint8Array) {
@@ -40,15 +59,15 @@ type Head = { branch: string; revision: string; tree: string }
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 const emptyRepo = (error: unknown) => error instanceof GitHubError && error.status === 409 && /empty/i.test(error.detail)
 
-function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
-  validateSettings(settings)
-  const target = 'https://api.github.com/repos/' + settings.owner + '/' + settings.repo
+const apiOrigin = 'https://api.github.com'
+
+function gitHubClient(target: string, token: string, signal?: AbortSignal) {
   async function send(path: string, method: string, data: unknown, accept: string) {
     let response: Response
     try {
       response = await fetch(target + path, {
         method, signal, cache: 'no-store', redirect: 'error',
-        headers: { Authorization: 'Bearer ' + settings.token, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        headers: { Authorization: 'Bearer ' + token, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: data === undefined ? undefined : JSON.stringify(data),
       })
     } catch (error) {
@@ -64,6 +83,12 @@ function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
   async function json<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
     return (await send(path, method, data, 'application/vnd.github+json')).json()
   }
+  return { send, json }
+}
+
+function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
+  validateSettings(settings)
+  const { send, json } = gitHubClient(apiOrigin + '/repos/' + settings.owner + '/' + settings.repo, settings.token, signal)
   async function raw(path: string, revision: string) {
     return send('/contents/' + encodePath(path) + '?ref=' + encodeURIComponent(revision), 'GET', undefined, 'application/vnd.github.raw+json')
   }
@@ -94,6 +119,19 @@ export async function verifyLink(settings: GitHubSettings, signal?: AbortSignal)
   if (repo.permissions && repo.permissions.push === false) {
     throw new Error('This token has read-only access. Grant Contents: Read and write for this repository.')
   }
+}
+
+export async function resolveGitHubLink(settings: GitHubSettings): Promise<GitHubSettings> {
+  validateSettings(settings, true)
+  let owner = settings.owner
+  if (!owner) {
+    const account = await gitHubClient(apiOrigin, settings.token).json<{ login?: string }>('/user')
+    if (!account.login) throw new Error('Could not detect your GitHub owner. Enter it under Advanced options.')
+    owner = account.login
+  }
+  const link = { ...settings, owner }
+  await verifyLink(link)
+  return link
 }
 
 export async function listArt(settings: GitHubSettings, signal?: AbortSignal): Promise<GalleryItem[]> {
