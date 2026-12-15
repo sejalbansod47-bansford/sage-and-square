@@ -10,9 +10,9 @@ Only the current unpushed draft is stored on this device, so you can resume it a
 
 ## Push to GitHub
 
-1. Create a separate art repository on GitHub. It can be empty; the first Push initializes it. Make it private if you don't want the art public.
-2. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for only that repository with **Contents: Read and write**.
-3. Choose **Link GitHub** and enter the token, repository owner, and name. Your gallery shows the projects in that repository. Opening a card loads its Piskel source from GitHub.
+1. Choose **Link GitHub**, keep `sage-art` or enter your own repository name, and select **Create art repo on GitHub**. Keep it private if you don't want the art public and select **Add a README**.
+2. Select **Get token on GitHub**. Choose **Only select repositories**, pick your art repository, and confirm **Contents: Read and write** before generating a fine-grained token.
+3. Paste the token and save. Sage & Square detects your GitHub username; use **Advanced options** if an organization owns the repository. The gallery shows the projects saved there.
 4. Choose **Push** in the editor to save the current drawing. The app sends its PNG preview, animated GIF, Piskel source, and gallery metadata in one commit. An empty repository gets a separate initialization commit before the first drawing.
 
 The token stays in browser storage and is sent only to GitHub to read or save your art. Unlink to remove it from this browser, or revoke it in GitHub settings. Never paste a token into a ticket or commit it to a repository.

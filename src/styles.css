@@ -147,6 +147,11 @@ dialog li + li { margin-top: 6px; }
 dialog .dialog-error { padding: 8px 10px; border-radius: 8px; background: #f9e4de; color: #6a2924; }
 dialog .dialog-confirm { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: #f6ecd7; color: var(--ink); }
 dialog .dialog-confirm p { color: inherit; }
+.github-dialog { max-height: calc(100dvh - 24px); overflow: auto; }
+.github-step { display: grid; gap: 7px; padding-top: 9px; border-top: 1px solid var(--line); }
+.github-step h3 { margin: 0; font-size: .98rem; }
+.github-action { display: inline-flex; align-items: center; gap: 6px; justify-self: start; min-height: 44px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); font-weight: 650; text-decoration: none; }
+.github-step summary { display: list-item; padding-block: 10px; cursor: pointer; }
 
 @media (pointer: coarse) {
   button, select, input:not([type=checkbox], [type=file]), .file-button, .toggle, summary {
