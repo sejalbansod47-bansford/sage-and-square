@@ -133,6 +133,22 @@ it('uses an explicit organization owner without querying the personal account', 
   expect(request).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/example-org/art-studio', expect.any(Object))
 })
 
+it('detects the personal account after the prior organization owner is cleared', async () => {
+  const request = vi.fn(async (url: string) => {
+    if (url.endsWith('/user')) return json({ login: 'personal' })
+    return json({ permissions: { push: true } })
+  })
+  vi.stubGlobal('fetch', request)
+  const previous = await resolveGitHubLink({ ...settings, owner: 'example-org' })
+  const next = await resolveGitHubLink({ ...previous, owner: '', repo: 'personal-art' })
+  expect(next).toMatchObject({ owner: 'personal', repo: 'personal-art' })
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    'https://api.github.com/repos/example-org/art-studio',
+    'https://api.github.com/user',
+    'https://api.github.com/repos/personal/personal-art',
+  ])
+})
+
 it('falls back to a default name when a project.json file is corrupt instead of breaking the gallery', async () => {
   const get = vi.fn(async (url: string) => {
     const path = url.slice(target.length)

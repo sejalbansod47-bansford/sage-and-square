@@ -40,6 +40,7 @@ function App() {
   const [pendingLink, setPendingLink] = useState<GitHubSettings | null>(null)
   const createDialog = useRef<HTMLDialogElement>(null)
   const authDialog = useRef<HTMLDialogElement>(null)
+  const authAdvanced = useRef<HTMLDetailsElement>(null)
   const aboutDialog = useRef<HTMLDialogElement>(null)
   const discardDialog = useRef<HTMLDialogElement>(null)
   const project = workspace?.current
@@ -144,6 +145,7 @@ function App() {
     setAuthRepo(settings.repo || 'sage-art')
     setAuthOwner(settings.owner)
     setAuthToken(settings.token)
+    if (authAdvanced.current) authAdvanced.current.open = Boolean(settings.owner)
     authDialog.current!.showModal()
   }
 
@@ -298,10 +300,10 @@ function App() {
           <h3 id="github-step-link">3. Paste the token and save</h3>
           <label>Fine-grained token<input name="token" type="password" value={authToken} onChange={event => setAuthToken(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={savingSettings} required /></label>
           <p>We detect your GitHub username when you save. The token stays in this browser and is sent only to GitHub.</p>
-          <details key={settings.owner + '/' + settings.repo}>
+          <details ref={authAdvanced}>
             <summary>Advanced options</summary>
             <label>GitHub owner (optional)<input name="owner" value={authOwner} onChange={event => setAuthOwner(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} /></label>
-            <p>Enter the organization name if it owns the repository. Leave blank for your own GitHub account.</p>
+            <p>Enter the organization name if it owns the repository. Clear this field to use the GitHub username from your token.</p>
           </details>
         </section>
         {authError && <p className="dialog-error" role="alert">{authError}</p>}
