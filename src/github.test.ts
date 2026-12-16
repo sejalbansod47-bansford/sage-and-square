@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { newProject } from './art'
-import { gitHubSetupLinks, listArt, openArt, pushArt, resolveGitHubLink, validateSettings, verifyLink } from './github'
+import { chooseRepositoryKey, gitHubSetupLinks, listArt, listInstalledRepositories, openArt, pushArt, resolveGitHubLink, validateSettings, verifyLink } from './github'
 
 vi.mock('./formats', () => ({
   exportPNG: () => 'data:image/png;base64,UE5H',
@@ -124,6 +124,46 @@ it('detects the owner for personal art and verifies access with the same token',
   vi.stubGlobal('fetch', request)
   await expect(resolveGitHubLink({ ...settings, owner: '' })).resolves.toEqual(settings)
   expect(request.mock.calls.map(([url]) => url)).toEqual(['https://api.github.com/user', target])
+})
+
+it('uses the current OAuth token and retries a GitHub 401 once with a refreshed token', async () => {
+  const getToken = vi.fn().mockResolvedValueOnce('first').mockResolvedValueOnce('second')
+  const request = vi.fn()
+    .mockResolvedValueOnce(json({ message: 'Bad credentials' }, 401))
+    .mockResolvedValueOnce(json({ permissions: { push: true } }))
+  vi.stubGlobal('fetch', request)
+  await expect(verifyLink({ ...settings, getToken })).resolves.toBeUndefined()
+  expect(getToken.mock.calls).toEqual([[], ['first']])
+  expect(request.mock.calls.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
+    [target, 'Bearer first'], [target, 'Bearer second'],
+  ])
+})
+
+it('keeps the current repository selection on refresh when it is still available', () => {
+  const other = { owner: 'Example', repo: 'Other-Art' }
+  expect(chooseRepositoryKey([settings, other], 'example/other-art', settings)).toBe('example/other-art')
+  expect(chooseRepositoryKey([settings], 'example/other-art', settings)).toBe('example/art-studio')
+  expect(chooseRepositoryKey([other], 'example/removed', settings)).toBe('')
+})
+
+it('lists writable, unarchived repositories available through each installation', async () => {
+  const request = vi.fn(async (url: string) => {
+    const path = new URL(url).pathname
+    if (path === '/user/installations') return json({ installations: [{ id: 17 }, { id: 23 }] })
+    if (path === '/user/installations/17/repositories') return json({ repositories: [
+      { name: 'pixel-art', owner: { login: 'studio' }, permissions: { push: true } },
+      { name: 'readonly-art', owner: { login: 'studio' }, permissions: { push: false } },
+    ] })
+    if (path === '/user/installations/23/repositories') return json({ repositories: [
+      { name: 'paint', owner: { login: 'example' } },
+      { name: 'archived-art', owner: { login: 'example' }, archived: true },
+    ] })
+    throw new Error('Unexpected request')
+  })
+  vi.stubGlobal('fetch', request)
+  expect(await listInstalledRepositories(settings.token)).toEqual([
+    { owner: 'example', repo: 'paint' }, { owner: 'studio', repo: 'pixel-art' },
+  ])
 })
 
 it.each([

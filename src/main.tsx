@@ -1,22 +1,33 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { newProject, type Project } from './art'
 import { Editor } from './Editor'
 import { importPiskel } from './formats'
-import { gitHubSetupLinks, listArt, openArt, parseGitHubRepo, pushArt, repoKey, resolveGitHubLink, type GalleryItem, type GitHubSettings } from './github'
+import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
+import { chooseRepositoryKey, gitHubSetupLinks, listArt, listInstalledRepositories, openArt, parseGitHubRepo, pushArt, repoKey, resolveGitHubLink, verifyLink, type ArtRepository, type GalleryItem, type GitHubSettings } from './github'
+import { createGitHubTokenSource, exchangeGitHubCode, gitHubAuthorizeUrl, oauthConfig, takeGitHubCallback, type OAuthTokens } from './oauth'
 import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
 import './styles.css'
 
 const emptySettings: GitHubSettings = { owner: '', repo: '', token: '' }
+const signInConfig = oauthConfig(window.location.origin)
 type Workspace = { current: Project; pushed?: Project }
 
 function readGitHubSettings(): GitHubSettings {
   const saved = readLocal<Partial<GitHubSettings>>('github', emptySettings)
+  const oauth = saved.oauth
   return {
     owner: typeof saved?.owner === 'string' ? saved.owner : '',
     repo: typeof saved?.repo === 'string' ? saved.repo : '',
     token: typeof saved?.token === 'string' ? saved.token : '',
+    ...(oauth && typeof oauth.id === 'string' && typeof oauth.refreshToken === 'string' &&
+      Number.isFinite(oauth.expiresAt) && Number.isFinite(oauth.refreshExpiresAt) ? { oauth } : {}),
   }
+}
+
+function getOAuthTokens() {
+  const { token, oauth } = readGitHubSettings()
+  if (token && oauth) return { token, oauth }
 }
 
 function App() {
@@ -29,6 +40,12 @@ function App() {
   const [booting, setBooting] = useState(true)
   const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean }>()
   const [settings, setSettings] = useState<GitHubSettings>(readGitHubSettings)
+  const connection = useMemo(() => {
+    if (!signInConfig || !settings.oauth) return settings
+    const getToken = createGitHubTokenSource(signInConfig, { token: settings.token, oauth: settings.oauth }, getOAuthTokens,
+      next => writeLocal('github', { ...readGitHubSettings(), ...next }))
+    return { ...settings, getToken }
+  }, [settings])
   const [pushing, setPushing] = useState(false)
   const [opening, setOpening] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
@@ -36,6 +53,8 @@ function App() {
   const [authRepo, setAuthRepo] = useState('sage-art')
   const [authOwner, setAuthOwner] = useState('')
   const [authToken, setAuthToken] = useState('')
+  const [oauthChoice, setOAuthChoice] = useState<{ tokens: OAuthTokens; repositories: ArtRepository[] }>()
+  const [selectedRepo, setSelectedRepo] = useState('')
   const repoFromInput = parseGitHubRepo(authRepo)
   const authRepoName = repoFromInput?.repo ?? authRepo.trim()
   const authLinks = gitHubSetupLinks(authRepoName, repoFromInput?.owner ?? authOwner.trim())
@@ -43,6 +62,9 @@ function App() {
   const createDialog = useRef<HTMLDialogElement>(null)
   const authDialog = useRef<HTMLDialogElement>(null)
   const authAdvanced = useRef<HTMLDetailsElement>(null)
+  const patDisclosure = useRef<HTMLDetailsElement>(null)
+  const leavingForGitHub = useRef(false)
+  const handledCallback = useRef(false)
   const aboutDialog = useRef<HTMLDialogElement>(null)
   const discardDialog = useRef<HTMLDialogElement>(null)
   const project = workspace?.current
@@ -68,10 +90,30 @@ function App() {
   }, [report])
 
   useEffect(() => {
-    if (!settings.token) return
+    if (booting || !signInConfig || handledCallback.current) return
+    handledCallback.current = true
+    const config = signInConfig
+    async function finishSignIn() {
+      try {
+        const grant = takeGitHubCallback(new URL(window.location.href), sessionStorage, url => history.replaceState(history.state, '', url))
+        if (!grant) return
+        openAuthDialog()
+        setSavingSettings(true)
+        const tokens = await exchangeGitHubCode(config, grant)
+        await loadRepositories(tokens)
+      } catch (error) {
+        if (!authDialog.current?.open) openAuthDialog()
+        setAuthError(error instanceof Error ? error.message : 'Could not sign in to GitHub.')
+      } finally { setSavingSettings(false) }
+    }
+    void finishSignIn()
+  }, [booting])
+
+  useEffect(() => {
+    if (!connection.token) return
     const controller = new AbortController()
     setGalleryState('loading')
-    listArt(settings, controller.signal).then(items => {
+    listArt(connection, controller.signal).then(items => {
       if (controller.signal.aborted) return
       setGallery(items)
       setGalleryState('ready')
@@ -81,11 +123,13 @@ function App() {
       setGalleryError(error instanceof Error ? error.message : 'Could not open the GitHub gallery.')
     })
     return () => controller.abort()
-  }, [settings, refresh])
+  }, [connection, refresh])
 
   useEffect(() => {
     if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true }
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!leavingForGitHub.current) { event.preventDefault(); event.returnValue = true }
+    }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
@@ -124,7 +168,7 @@ function App() {
     setOpening(true)
     setStatus({ text: 'Opening project from GitHub…' })
     try {
-      const current = await openArt(settings, item)
+      const current = await openArt(connection, item)
       showWorkspace({ current, pushed: current })
       setStatus(undefined)
     } catch (error) { report(error instanceof Error ? error.message : 'Could not open this project.') }
@@ -146,7 +190,8 @@ function App() {
     setPendingLink(null)
     setAuthRepo(settings.repo || 'sage-art')
     setAuthOwner(settings.owner)
-    setAuthToken(settings.token)
+    setAuthToken(settings.oauth ? '' : settings.token)
+    if (signInConfig && patDisclosure.current) patDisclosure.current.open = false
     if (authAdvanced.current) authAdvanced.current.open = Boolean(settings.owner)
     authDialog.current!.showModal()
   }
@@ -154,7 +199,58 @@ function App() {
   function closeAuthDialog() {
     setAuthError('')
     setPendingLink(null)
+    setOAuthChoice(undefined)
     authDialog.current!.close()
+  }
+
+  async function signIn() {
+    if (!signInConfig) return
+    setAuthError('')
+    setSavingSettings(true)
+    try {
+      const current = openWorkspace.current
+      if (current && current.current !== current.pushed) {
+        await writeDraft({ repository: repoKey(settings), project: current.current })
+      }
+      const url = await gitHubAuthorizeUrl(signInConfig, sessionStorage)
+      leavingForGitHub.current = true
+      window.location.assign(url)
+    } catch {
+      leavingForGitHub.current = false
+      setAuthError('Could not start GitHub sign-in. Your drawing is still open; try again or export a backup.')
+      setSavingSettings(false)
+    }
+  }
+
+  async function loadRepositories(tokens: OAuthTokens, currentSelection = '') {
+    setOAuthChoice({ tokens, repositories: [] })
+    const repositories = await listInstalledRepositories(tokens.token)
+    setSelectedRepo(chooseRepositoryKey(repositories, currentSelection, settings))
+    setOAuthChoice({ tokens, repositories })
+  }
+
+  async function reloadRepositories() {
+    if (!oauthChoice) return
+    setAuthError('')
+    setSavingSettings(true)
+    try { await loadRepositories(oauthChoice.tokens, selectedRepo) }
+    catch (error) { setAuthError(error instanceof Error ? error.message : 'Could not load GitHub repositories.') }
+    finally { setSavingSettings(false) }
+  }
+
+  async function linkSelectedRepository() {
+    const repo = oauthChoice?.repositories.find(item => repoKey(item) === selectedRepo)
+    if (!oauthChoice || !repo) return
+    setAuthError('')
+    setSavingSettings(true)
+    const next = { ...repo, ...oauthChoice.tokens }
+    try {
+      await verifyLink(next)
+      await confirmLink(next)
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not verify the GitHub repository.')
+      setSavingSettings(false)
+    }
   }
 
   async function link(event: FormEvent<HTMLFormElement>) {
@@ -170,6 +266,10 @@ function App() {
       setSavingSettings(false)
       return
     }
+    await confirmLink(next)
+  }
+
+  async function confirmLink(next: GitHubSettings) {
     const switching = repoKey(next) !== repoKey(settings)
     if (switching && dirty) {
       setPendingLink(next)
@@ -208,7 +308,7 @@ function App() {
     setPushing(true)
     setStatus({ text: 'Pushing this drawing to GitHub…' })
     try {
-      const result = await pushArt(settings, sending.current)
+      const result = await pushArt(connection, sending.current)
       const current = openWorkspace.current!.current
       setStatus({ text: current !== sending.current ? 'Drawing pushed. Newer edits are still in your draft.' : result.changed ? 'Drawing saved to GitHub.' : 'Drawing is already up to date.', url: result.url })
       await updateDraft({ current, pushed: sending.current })
@@ -283,32 +383,46 @@ function App() {
         <div className="row"><button className="primary" type="submit">Create canvas</button><button type="button" onClick={() => createDialog.current!.close()}>Cancel</button></div>
       </form>
     </dialog>
-    <dialog className="github-dialog" ref={authDialog} aria-labelledby="github-heading" onCancel={event => { if (savingSettings) event.preventDefault(); else { setAuthError(''); setPendingLink(null) } }}>
+    <dialog className="github-dialog" ref={authDialog} aria-labelledby="github-heading" onCancel={event => { event.preventDefault(); if (!savingSettings) closeAuthDialog() }}>
       <form onSubmit={link} onInput={() => { if (pendingLink) setPendingLink(null) }} autoComplete="off">
         <h2 id="github-heading">Link your GitHub art repository</h2>
-        <p>GitHub stores your finished art. A fine-grained token lets Sage &amp; Square read and save it in just the repository you choose.</p>
-        <section className="github-step" aria-labelledby="github-step-repo">
-          <h3 id="github-step-repo">1. Create an art repository</h3>
-          <label>Art repository<input name="repo" value={authRepo} onChange={event => setAuthRepo(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} required /></label>
-          <a className="github-action" href={authLinks.createRepo} target="_blank" rel="noreferrer">Create art repo on GitHub <span aria-hidden="true">↗</span></a>
-          <p>On GitHub, keep it private and tick <strong>Add a README</strong>. Already have one? Enter its name, <strong>owner/repo</strong>, or GitHub URL and skip to step 2.</p>
-        </section>
-        <section className="github-step" aria-labelledby="github-step-token">
-          <h3 id="github-step-token">2. Get an access token</h3>
-          <a className="github-action" href={authLinks.createToken} target="_blank" rel="noreferrer">Get token on GitHub <span aria-hidden="true">↗</span></a>
-          <p>The button opens the token form directly with some fields filled in. To find it yourself on GitHub: profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
-          <p>Choose <strong>Only select repositories</strong>, select <strong>{authRepoName || 'your art repository'}</strong>, and confirm <strong>Contents: Read and write</strong>. Select <strong>Generate token</strong> and copy it.</p>
-        </section>
-        <section className="github-step" aria-labelledby="github-step-link">
-          <h3 id="github-step-link">3. Paste the token and save</h3>
-          <label>Fine-grained token<input name="token" type="password" value={authToken} onChange={event => setAuthToken(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={savingSettings} required /></label>
-          <p>If no owner is entered, we detect your GitHub username when you save. The token stays in this browser and is sent only to GitHub.</p>
-          <details ref={authAdvanced}>
-            <summary>Advanced options</summary>
-            <label>GitHub owner (optional)<input name="owner" value={repoFromInput?.owner ?? authOwner} onChange={event => setAuthOwner(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings || Boolean(repoFromInput)} /></label>
-            <p>{repoFromInput ? 'The owner comes from the Art repository field above.' : 'Enter the organization name if it owns the repository. Clear this field to use the GitHub username from your token.'}</p>
-          </details>
-        </section>
+        {signInConfig && <>
+          <p>GitHub stores your finished art. Sign in on each device, then choose the same repository to open your saved projects. No token to copy.</p>
+          {!oauthChoice && <button type="button" className="primary" disabled={savingSettings} onClick={signIn}>{savingSettings ? 'Connecting to GitHub…' : 'Sign in with GitHub'}</button>}
+          {oauthChoice && !pendingLink && <GitHubRepositoryPicker
+            repositories={oauthChoice.repositories} selectedRepo={selectedRepo} saving={savingSettings} installUrl={signInConfig.install}
+            onSelect={setSelectedRepo} onOpen={linkSelectedRepository} onRefresh={reloadRepositories}
+          />}
+        </>}
+        <details ref={patDisclosure} open={signInConfig ? undefined : true}>
+          <summary className="github-token-summary" hidden={!signInConfig}>Use a token instead</summary>
+          <div className="github-token-fields">
+            <p>{!signInConfig && 'GitHub stores your finished art. '}A fine-grained token lets Sage &amp; Square read and save it in just the repository you choose.</p>
+            <section className="github-step" aria-labelledby="github-step-repo">
+              <h3 id="github-step-repo">1. Create an art repository</h3>
+              <label>Art repository<input name="repo" value={authRepo} onChange={event => setAuthRepo(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings} required /></label>
+              <a className="github-action" href={authLinks.createRepo} target="_blank" rel="noreferrer">Create art repo on GitHub <span aria-hidden="true">↗</span></a>
+              <p>On GitHub, keep it private and tick <strong>Add a README</strong>. Already have one? Enter its name, <strong>owner/repo</strong>, or GitHub URL and skip to step 2.</p>
+            </section>
+            <section className="github-step" aria-labelledby="github-step-token">
+              <h3 id="github-step-token">2. Get an access token</h3>
+              <a className="github-action" href={authLinks.createToken} target="_blank" rel="noreferrer">Get token on GitHub <span aria-hidden="true">↗</span></a>
+              <p>The button opens the token form directly with some fields filled in. To find it yourself on GitHub: profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
+              <p>Choose <strong>Only select repositories</strong>, select <strong>{authRepoName || 'your art repository'}</strong>, and confirm <strong>Contents: Read and write</strong>. Select <strong>Generate token</strong> and copy it.</p>
+            </section>
+            <section className="github-step" aria-labelledby="github-step-link">
+              <h3 id="github-step-link">3. Paste the token and save</h3>
+              <label>Fine-grained token<input name="token" type="password" value={authToken} onChange={event => setAuthToken(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={savingSettings} required /></label>
+              <p>If no owner is entered, we detect your GitHub username when you save. The token stays in this browser and is sent only to GitHub.</p>
+              <details ref={authAdvanced}>
+                <summary>Advanced options</summary>
+                <label>GitHub owner (optional)<input name="owner" value={repoFromInput?.owner ?? authOwner} onChange={event => setAuthOwner(event.target.value)} autoCapitalize="none" spellCheck={false} disabled={savingSettings || Boolean(repoFromInput)} /></label>
+                <p>{repoFromInput ? 'The owner comes from the Art repository field above.' : 'Enter the organization name if it owns the repository. Clear this field to use the GitHub username from your token.'}</p>
+              </details>
+            </section>
+            {signInConfig && !pendingLink && <button type="submit" className="primary" disabled={savingSettings}>{savingSettings ? 'Checking…' : 'Save link'}</button>}
+          </div>
+        </details>
         {authError && <p className="dialog-error" role="alert">{authError}</p>}
         {pendingLink ? <div className="dialog-confirm" role="alert">
           <p>{pendingLink.token ? 'This drawing has not been pushed. Switching repositories will discard the draft on this iPad.' : 'This drawing has not been pushed. Unlinking GitHub will discard the draft on this iPad.'}</p>
@@ -318,7 +432,8 @@ function App() {
           </div>
         </div> : <>
           <div className="row">
-            <button type="submit" className="primary" disabled={savingSettings}>{savingSettings ? 'Checking…' : 'Save link'}</button><button type="button" disabled={savingSettings} onClick={closeAuthDialog}>Cancel</button>
+            {!signInConfig && <button type="submit" className="primary" disabled={savingSettings}>{savingSettings ? 'Checking…' : 'Save link'}</button>}
+            <button type="button" disabled={savingSettings} onClick={closeAuthDialog}>Cancel</button>
             {linked && <button type="button" disabled={savingSettings} onClick={requestUnlink}>Unlink</button>}
           </div>
         </>}
