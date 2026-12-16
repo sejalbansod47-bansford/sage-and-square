@@ -148,6 +148,8 @@ dialog .dialog-error { padding: 8px 10px; border-radius: 8px; background: #f9e4d
 dialog .dialog-confirm { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: #f6ecd7; color: var(--ink); }
 dialog .dialog-confirm p { color: inherit; }
 .github-dialog { max-height: calc(100dvh - 24px); overflow: auto; }
+.github-token-fields { display: grid; gap: 10px; }
+.github-token-summary { padding-block: 10px; cursor: pointer; }
 .github-step { display: grid; gap: 7px; padding-top: 9px; border-top: 1px solid var(--line); }
 .github-step h3 { margin: 0; font-size: .98rem; }
 .github-action { display: inline-flex; align-items: center; gap: 6px; justify-self: start; min-height: 44px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); font-weight: 650; text-decoration: none; }

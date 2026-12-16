@@ -1,9 +1,12 @@
 import { playbackFrames, type Project } from './art'
 import { exportGIF, exportPiskel, exportPNG, importPiskel } from './formats'
+import type { GitHubTokenSource, OAuthTokens } from './oauth'
 
-export type GitHubSettings = { owner: string; repo: string; token: string }
+export type GitHubSettings = { owner: string; repo: string; token: string; oauth?: OAuthTokens['oauth'] }
+type GitHubConnection = GitHubSettings & { getToken?: GitHubTokenSource }
+export type ArtRepository = { owner: string; repo: string }
 export type GalleryItem = { id: string; revision: string; name: string; width?: number; height?: number; thumbnail: string }
-export const repoKey = ({ owner, repo }: GitHubSettings) => (owner + '/' + repo).toLowerCase()
+export const repoKey = ({ owner, repo }: ArtRepository) => (owner + '/' + repo).toLowerCase()
 
 export function parseGitHubRepo(input: string) {
   const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z\d-]+)\/([a-z\d_.-]+)\/?(?:[?#].*)?$/i.exec(input.trim())
@@ -69,18 +72,26 @@ const emptyRepo = (error: unknown) => error instanceof GitHubError && error.stat
 
 const apiOrigin = 'https://api.github.com'
 
-function gitHubClient(target: string, token: string, signal?: AbortSignal) {
-  async function send(path: string, method: string, data: unknown, accept: string) {
+function gitHubClient(target: string, token: string | GitHubTokenSource, signal?: AbortSignal) {
+  async function request(path: string, method: string, data: unknown, accept: string, accessToken: string) {
     let response: Response
     try {
       response = await fetch(target + path, {
         method, signal, cache: 'no-store', redirect: 'error',
-        headers: { Authorization: 'Bearer ' + token, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        headers: { Authorization: 'Bearer ' + accessToken, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: data === undefined ? undefined : JSON.stringify(data),
       })
     } catch (error) {
       if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
       throw new Error('Could not reach GitHub. Check your internet connection and try again.')
+    }
+    return response
+  }
+  async function send(path: string, method: string, data: unknown, accept: string) {
+    const accessToken = typeof token === 'string' ? token : await token()
+    let response = await request(path, method, data, accept, accessToken)
+    if (response.status === 401 && typeof token === 'function' && !signal?.aborted) {
+      response = await request(path, method, data, accept, await token(accessToken))
     }
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
@@ -94,9 +105,9 @@ function gitHubClient(target: string, token: string, signal?: AbortSignal) {
   return { send, json }
 }
 
-function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
+function gitHub(settings: GitHubConnection, signal?: AbortSignal) {
   validateSettings(settings)
-  const { send, json } = gitHubClient(apiOrigin + '/repos/' + settings.owner + '/' + settings.repo, settings.token, signal)
+  const { send, json } = gitHubClient(apiOrigin + '/repos/' + settings.owner + '/' + settings.repo, settings.getToken ?? settings.token, signal)
   async function raw(path: string, revision: string) {
     return send('/contents/' + encodePath(path) + '?ref=' + encodeURIComponent(revision), 'GET', undefined, 'application/vnd.github.raw+json')
   }
@@ -122,11 +133,31 @@ function gitHub(settings: GitHubSettings, signal?: AbortSignal) {
   return { head, json, raw }
 }
 
-export async function verifyLink(settings: GitHubSettings, signal?: AbortSignal) {
+export async function verifyLink(settings: GitHubConnection, signal?: AbortSignal) {
   const repo = await gitHub(settings, signal).json<{ default_branch?: string; permissions?: { push?: boolean } }>('')
   if (repo.permissions && repo.permissions.push === false) {
     throw new Error('This token has read-only access. Grant Contents: Read and write for this repository.')
   }
+}
+
+export async function listInstalledRepositories(token: string): Promise<ArtRepository[]> {
+  const { json } = gitHubClient(apiOrigin, token)
+  async function all<T>(path: string, key: string) {
+    const items: T[] = []
+    for (let page = 1; ; page++) {
+      const response = await json<Record<string, T[]>>(path + '?per_page=100&page=' + page)
+      items.push(...response[key])
+      if (response[key].length < 100) return items
+    }
+  }
+  const installs = await all<{ id: number }>('/user/installations', 'installations')
+  const repositories = await Promise.all(installs.map(({ id }) =>
+    all<{ name: string; owner: { login: string }; permissions?: { push?: boolean }; archived?: boolean }>(
+      '/user/installations/' + id + '/repositories', 'repositories',
+    )))
+  return repositories.flat().filter(repo => !repo.archived && repo.permissions?.push !== false)
+    .map(repo => ({ owner: repo.owner.login, repo: repo.name }))
+    .sort((a, b) => (a.owner + '/' + a.repo).localeCompare(b.owner + '/' + b.repo))
 }
 
 export async function resolveGitHubLink(settings: GitHubSettings): Promise<GitHubSettings> {
@@ -147,7 +178,7 @@ export async function resolveGitHubLink(settings: GitHubSettings): Promise<GitHu
   return link
 }
 
-export async function listArt(settings: GitHubSettings, signal?: AbortSignal): Promise<GalleryItem[]> {
+export async function listArt(settings: GitHubConnection, signal?: AbortSignal): Promise<GalleryItem[]> {
   const api = gitHub(settings, signal), head = await api.head()
   if (!head) return []
   const root = await api.json<Tree>('/git/trees/' + head.tree)
@@ -178,13 +209,13 @@ export async function listArt(settings: GitHubSettings, signal?: AbortSignal): P
   return entries.filter(item => item !== undefined).sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export async function openArt(settings: GitHubSettings, item: GalleryItem) {
+export async function openArt(settings: GitHubConnection, item: GalleryItem) {
   const response = await gitHub(settings).raw('art/' + item.id + '/project.piskel', item.revision)
   const project = await importPiskel(await response.text())
   return { ...project, id: item.id }
 }
 
-export async function pushArt(settings: GitHubSettings, project: Project) {
+export async function pushArt(settings: GitHubConnection, project: Project) {
   const api = gitHub(settings)
   const files = {
     'preview.png': exportPNG(project, playbackFrames(project)[0], 1).split(',')[1],

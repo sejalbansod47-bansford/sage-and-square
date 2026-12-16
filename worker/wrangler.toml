@@ -1,0 +1,6 @@
+name = "sage-square-auth"
+main = "index.ts"
+compatibility_date = "2025-09-01"
+
+[env.dev.vars]
+ALLOW_LOCALHOST = "1"
