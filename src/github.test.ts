@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { newProject } from './art'
-import { gitHubSetupLinks, listArt, listInstalledRepositories, openArt, pushArt, resolveGitHubLink, validateSettings, verifyLink } from './github'
+import { chooseRepositoryKey, gitHubSetupLinks, listArt, listInstalledRepositories, openArt, pushArt, resolveGitHubLink, validateSettings, verifyLink } from './github'
 
 vi.mock('./formats', () => ({
   exportPNG: () => 'data:image/png;base64,UE5H',
@@ -137,6 +137,13 @@ it('uses the current OAuth token and retries a GitHub 401 once with a refreshed 
   expect(request.mock.calls.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
     [target, 'Bearer first'], [target, 'Bearer second'],
   ])
+})
+
+it('keeps the current repository selection on refresh when it is still available', () => {
+  const other = { owner: 'Example', repo: 'Other-Art' }
+  expect(chooseRepositoryKey([settings, other], 'example/other-art', settings)).toBe('example/other-art')
+  expect(chooseRepositoryKey([settings], 'example/other-art', settings)).toBe('example/art-studio')
+  expect(chooseRepositoryKey([other], 'example/removed', settings)).toBe('')
 })
 
 it('lists writable, unarchived repositories available through each installation', async () => {

@@ -4,7 +4,7 @@ import { newProject, type Project } from './art'
 import { Editor } from './Editor'
 import { importPiskel } from './formats'
 import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
-import { gitHubSetupLinks, listArt, listInstalledRepositories, openArt, parseGitHubRepo, pushArt, repoKey, resolveGitHubLink, verifyLink, type ArtRepository, type GalleryItem, type GitHubSettings } from './github'
+import { chooseRepositoryKey, gitHubSetupLinks, listArt, listInstalledRepositories, openArt, parseGitHubRepo, pushArt, repoKey, resolveGitHubLink, verifyLink, type ArtRepository, type GalleryItem, type GitHubSettings } from './github'
 import { createGitHubTokenSource, exchangeGitHubCode, gitHubAuthorizeUrl, oauthConfig, takeGitHubCallback, type OAuthTokens } from './oauth'
 import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
 import './styles.css'
@@ -222,10 +222,10 @@ function App() {
     }
   }
 
-  async function loadRepositories(tokens: OAuthTokens) {
+  async function loadRepositories(tokens: OAuthTokens, currentSelection = '') {
     setOAuthChoice({ tokens, repositories: [] })
     const repositories = await listInstalledRepositories(tokens.token)
-    setSelectedRepo(repositories.some(repo => repoKey(repo) === repoKey(settings)) ? repoKey(settings) : '')
+    setSelectedRepo(chooseRepositoryKey(repositories, currentSelection, settings))
     setOAuthChoice({ tokens, repositories })
   }
 
@@ -233,7 +233,7 @@ function App() {
     if (!oauthChoice) return
     setAuthError('')
     setSavingSettings(true)
-    try { await loadRepositories(oauthChoice.tokens) }
+    try { await loadRepositories(oauthChoice.tokens, selectedRepo) }
     catch (error) { setAuthError(error instanceof Error ? error.message : 'Could not load GitHub repositories.') }
     finally { setSavingSettings(false) }
   }

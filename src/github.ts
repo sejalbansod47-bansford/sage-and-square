@@ -8,6 +8,13 @@ export type ArtRepository = { owner: string; repo: string }
 export type GalleryItem = { id: string; revision: string; name: string; width?: number; height?: number; thumbnail: string }
 export const repoKey = ({ owner, repo }: ArtRepository) => (owner + '/' + repo).toLowerCase()
 
+export function chooseRepositoryKey(repositories: ArtRepository[], current: string, saved: ArtRepository) {
+  const available = repositories.map(repoKey)
+  const savedKey = repoKey(saved)
+  if (available.includes(current)) return current
+  return available.includes(savedKey) ? savedKey : ''
+}
+
 export function parseGitHubRepo(input: string) {
   const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z\d-]+)\/([a-z\d_.-]+)\/?(?:[?#].*)?$/i.exec(input.trim())
   if (!match) return
