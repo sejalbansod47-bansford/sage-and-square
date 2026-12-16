@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { newProject, type Project } from './art'
 import { Editor } from './Editor'
 import { importPiskel } from './formats'
+import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
 import { gitHubSetupLinks, listArt, listInstalledRepositories, openArt, parseGitHubRepo, pushArt, repoKey, resolveGitHubLink, verifyLink, type ArtRepository, type GalleryItem, type GitHubSettings } from './github'
 import { createGitHubTokenSource, exchangeGitHubCode, gitHubAuthorizeUrl, oauthConfig, takeGitHubCallback, type OAuthTokens } from './oauth'
 import { clearDraft, readDraft, readLocal, writeDraft, writeLocal } from './storage'
@@ -388,17 +389,10 @@ function App() {
         {signInConfig && <>
           <p>GitHub stores your finished art. Sign in on each device, then choose the same repository to open your saved projects. No token to copy.</p>
           {!oauthChoice && <button type="button" className="primary" disabled={savingSettings} onClick={signIn}>{savingSettings ? 'Connecting to GitHub…' : 'Sign in with GitHub'}</button>}
-          {oauthChoice && !pendingLink && (oauthChoice.repositories.length ? <>
-            <label>Art repository<select value={selectedRepo} disabled={savingSettings} onChange={event => setSelectedRepo(event.target.value)}>
-              <option value="">Choose a repository</option>
-              {oauthChoice.repositories.map(repo => <option key={repoKey(repo)} value={repoKey(repo)}>{repo.owner}/{repo.repo}</option>)}
-            </select></label>
-            <button type="button" className="primary" disabled={!selectedRepo || savingSettings} onClick={linkSelectedRepository}>{savingSettings ? 'Checking…' : 'Open repository'}</button>
-          </> : !savingSettings && <>
-            <p>No writable repositories found. Install the GitHub App and give it access to just your art repository, then check again here.</p>
-            <a className="github-action" href={signInConfig.install} target="_blank" rel="noreferrer">Install the GitHub App ↗</a>
-            <button type="button" onClick={reloadRepositories}>Check again</button>
-          </>)}
+          {oauthChoice && !pendingLink && <GitHubRepositoryPicker
+            repositories={oauthChoice.repositories} selectedRepo={selectedRepo} saving={savingSettings} installUrl={signInConfig.install}
+            onSelect={setSelectedRepo} onOpen={linkSelectedRepository} onRefresh={reloadRepositories}
+          />}
         </>}
         <details ref={patDisclosure} open={signInConfig ? undefined : true}>
           <summary className="github-token-summary" hidden={!signInConfig}>Use a token instead</summary>
