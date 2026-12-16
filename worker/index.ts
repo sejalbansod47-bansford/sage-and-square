@@ -47,11 +47,15 @@ export default {
     }
     try {
       const response = await fetch(oauthEndpoint, {
-        method: 'POST', headers: { Accept: 'application/json' }, body, redirect: 'error',
+        method: 'POST', headers: { Accept: 'application/json', 'User-Agent': 'sage-square-auth' }, body, redirect: 'error',
       })
+      if (!response.ok) console.info(response.status)
       if (!response.ok) return error(502, 'Could not reach GitHub sign-in. Try again.')
       const result = await response.json()
-      if (result?.error) return error(401, 'GitHub authorization is no longer valid. Sign in again.')
+      if (result?.error) {
+        const githubError = result.error === 'bad_verification_code' || result.error === 'bad_refresh_token' ? result.error : undefined
+        return Response.json({ error: 'GitHub authorization is no longer valid. Sign in again.', github_error: githubError }, { status: 401, headers })
+      }
       const { access_token, expires_in, refresh_token, refresh_token_expires_in } = result
       if (!validToken(access_token) || !validToken(refresh_token) ||
           !Number.isSafeInteger(expires_in) || expires_in <= 0 ||

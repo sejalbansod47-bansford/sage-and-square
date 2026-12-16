@@ -20,21 +20,34 @@ it('exchanges a PKCE grant with the fixed Pages callback and returns only sessio
   expect(await response.json()).toEqual(tokens)
   const [url, init] = upstream.mock.calls[0]
   expect(url).toBe('https://github.com/login/oauth/access_token')
+  expect(init.headers).toEqual({ Accept: 'application/json', 'User-Agent': 'sage-square-auth' })
   expect(Object.fromEntries(init.body as URLSearchParams)).toEqual({
     client_id: env.GITHUB_APP_CLIENT_ID, client_secret: env.GITHUB_APP_CLIENT_SECRET,
     code: 'test-code', code_verifier: verifier, redirect_uri: pages + '/sage-and-square/',
   })
 })
 
-it('rotates a refresh token and never echoes errors from the provider', async () => {
+it('sends a refresh grant and only exposes the allowlisted error code', async () => {
   const upstream = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ error: 'bad_refresh_token', error_description: 'private context' }))
   vi.stubGlobal('fetch', upstream)
   const response = await invoke('/refresh', { refresh_token: 'old-refresh' })
   expect(response.status).toBe(401)
-  expect(await response.text()).not.toContain('private context')
+  expect(await response.json()).toEqual({
+    error: 'GitHub authorization is no longer valid. Sign in again.', github_error: 'bad_refresh_token',
+  })
   const body = upstream.mock.calls[0][1].body as URLSearchParams
   expect(body.get('grant_type')).toBe('refresh_token')
   expect(body.get('refresh_token')).toBe('old-refresh')
+})
+
+it.each(['bad_verification_code', 'incorrect_client_credentials'])('handles the upstream %s code without exposing error descriptions', async code => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: code, error_description: 'private context' })))
+  const response = await invoke('/token', { code: 'invalid-code', code_verifier: verifier })
+  expect(response.status).toBe(401)
+  expect(await response.json()).toEqual({
+    error: 'GitHub authorization is no longer valid. Sign in again.',
+    ...(code === 'bad_verification_code' ? { github_error: code } : {}),
+  })
 })
 
 it('permits local preflight but rejects other origins and an exchange without PKCE', async () => {
